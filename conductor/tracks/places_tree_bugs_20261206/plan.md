@@ -28,7 +28,7 @@
 
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
-## Fase 3: Drag-and-Drop Fluido e Criação de Pasta por Agrupamento (`rm_app`)
+## Fase 3: Drag-and-Drop Fluido e Criação de Pasta por Agrupamento (`rm_app`) [checkpoint: f6fc3c0]
 
 - [x] Task: Implementar arraste pela linha inteira, 3 zonas de soltura com feedback visual e agrupamento em pasta (f6fc3c0)
   - [x] Escrever testes unitários e headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` cobrindo: classificação das zonas verticais (25% superior = Antes, 50% central = Dentro/Agrupar, 25% inferior = Depois), prevenção de ciclos (próprio nó e descendentes), ajuste de índice ao mover para baixo no mesmo pai, soltura no centro de pasta (move para dentro e expande), soltura no centro de camada (dispara `GroupNodesInFolder`, seleciona a nova pasta e inicia renomeação inline) e soltura no cabeçalho **Meus Lugares** (move para raiz).
@@ -39,4 +39,4 @@
   - [x] Executar suíte completa de portões de qualidade: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `scripts/verify-release-budget.ps1 -SkipBuild`.
   - [x] Conferir atendimento integral de todos os critérios de aceite da `spec.md`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
