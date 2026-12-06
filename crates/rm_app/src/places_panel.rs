@@ -104,17 +104,8 @@ pub fn show_places_tab(
 
     ui.add_space(6.0);
 
-    // Cabeçalho "Meus Lugares" como zona de soltura para mover nós para a raiz.
-    let (_, dropped_to_root) = ui.dnd_drop_zone::<NodeId, _>(Frame::NONE, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("{} {}", icons::FOLDER_OPEN, strings::MY_PLACES)).strong(),
-            );
-        });
-    });
-    if let Some(dragged_id) = dropped_to_root {
-        try_move_node(*dragged_id, None, 0, workspace, history);
-    }
+    let mut dnd = DragDropState::default();
+    draw_root_drop_header(ui, palette, workspace, &mut dnd);
 
     ui.add_space(4.0);
 
@@ -142,8 +133,25 @@ pub fn show_places_tab(
                 history,
                 node_id,
                 0,
+                &mut dnd,
                 &mut action,
             );
+        }
+    }
+
+    draw_drag_preview(ui, palette, workspace, dnd.hint);
+    if let Some(drop) = dnd.pending_drop {
+        match drop {
+            PendingDrop::ToRoot(dragged_id) => {
+                try_move_node_to_slot(dragged_id, None, 0, workspace, history);
+            }
+            PendingDrop::OnNode {
+                dragged_id,
+                target_id,
+                zone,
+            } => {
+                apply_node_drop(dragged_id, target_id, zone, state, workspace, history);
+            }
         }
     }
 
@@ -275,7 +283,6 @@ fn draw_top_actions(
 }
 
 struct NodeDisplayMeta {
-    parent: Option<NodeId>,
     is_folder: bool,
     expanded: bool,
     children: Vec<NodeId>,
@@ -289,7 +296,6 @@ fn node_display_meta(workspace: &WorkspaceState, node_id: NodeId) -> Option<Node
     let node = workspace.nodes.get(&node_id)?;
     match &node.kind {
         TreeNodeKind::Folder(folder) => Some(NodeDisplayMeta {
-            parent: node.parent,
             is_folder: true,
             expanded: folder.expanded,
             children: folder.children.clone(),
@@ -310,7 +316,6 @@ fn node_display_meta(workspace: &WorkspaceState, node_id: NodeId) -> Option<Node
                 GeometryKind::Polygon | GeometryKind::Mixed => icons::POLYGON,
             };
             Some(NodeDisplayMeta {
-                parent: node.parent,
                 is_folder: false,
                 expanded: false,
                 children: Vec::new(),
@@ -323,6 +328,158 @@ fn node_display_meta(workspace: &WorkspaceState, node_id: NodeId) -> Option<Node
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropZone {
+    Before,
+    Inside,
+    After,
+}
+
+enum PendingDrop {
+    ToRoot(NodeId),
+    OnNode {
+        dragged_id: NodeId,
+        target_id: NodeId,
+        zone: DropZone,
+    },
+}
+
+#[derive(Default)]
+struct DragDropState {
+    pending_drop: Option<PendingDrop>,
+    hint: Option<&'static str>,
+}
+
+fn classify_drop_zone(row_rect: egui::Rect, pointer_y: f32) -> DropZone {
+    let height = row_rect.height().max(1.0);
+    let rel = ((pointer_y - row_rect.top()) / height).clamp(0.0, 1.0);
+    if rel < 0.25 {
+        DropZone::Before
+    } else if rel > 0.75 {
+        DropZone::After
+    } else {
+        DropZone::Inside
+    }
+}
+
+fn can_drop_on_node(workspace: &WorkspaceState, dragged_id: NodeId, target_id: NodeId) -> bool {
+    dragged_id != target_id && !workspace.is_descendant(target_id, dragged_id)
+}
+
+fn paint_drop_indicator(
+    painter: &egui::Painter,
+    row_rect: egui::Rect,
+    zone: DropZone,
+    palette: &Palette,
+) {
+    match zone {
+        DropZone::Before => {
+            let y = row_rect.top();
+            painter.line_segment(
+                [
+                    egui::pos2(row_rect.left(), y),
+                    egui::pos2(row_rect.right(), y),
+                ],
+                Stroke::new(2.0, palette.accent),
+            );
+            painter.circle_filled(egui::pos2(row_rect.left() + 3.0, y), 3.0, palette.accent);
+        }
+        DropZone::After => {
+            let y = row_rect.bottom();
+            painter.line_segment(
+                [
+                    egui::pos2(row_rect.left(), y),
+                    egui::pos2(row_rect.right(), y),
+                ],
+                Stroke::new(2.0, palette.accent),
+            );
+            painter.circle_filled(egui::pos2(row_rect.left() + 3.0, y), 3.0, palette.accent);
+        }
+        DropZone::Inside => {
+            painter.rect(
+                row_rect,
+                CornerRadius::same(5),
+                palette.accent.gamma_multiply(0.18),
+                Stroke::new(1.5, palette.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+fn draw_root_drop_header(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    workspace: &WorkspaceState,
+    dnd: &mut DragDropState,
+) {
+    let header_resp = Frame::new()
+        .inner_margin(Margin::symmetric(4, 3))
+        .corner_radius(CornerRadius::same(5))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} {}", icons::FOLDER_OPEN, strings::MY_PLACES))
+                        .strong(),
+                );
+            });
+        });
+
+    let rect = header_resp.response.rect;
+    if let Some(dragged_arc) = egui::DragAndDrop::payload::<NodeId>(ui.ctx())
+        && let Some(pointer_pos) = ui.ctx().pointer_interact_pos()
+        && rect.contains(pointer_pos)
+    {
+        let dragged_id = *dragged_arc;
+        let already_first_root = workspace.root_children.first() == Some(&dragged_id);
+        if !already_first_root {
+            paint_drop_indicator(ui.painter(), rect, DropZone::Inside, palette);
+            dnd.hint = Some(strings::PLACES_DROP_MOVE_TO_ROOT);
+            if ui.input(|i| i.pointer.any_released()) && dnd.pending_drop.is_none() {
+                dnd.pending_drop = Some(PendingDrop::ToRoot(dragged_id));
+                let _ = egui::DragAndDrop::take_payload::<NodeId>(ui.ctx());
+            }
+        }
+    }
+}
+
+fn draw_drag_preview(
+    ui: &egui::Ui,
+    palette: &Palette,
+    workspace: &WorkspaceState,
+    hint: Option<&'static str>,
+) {
+    let ctx = ui.ctx();
+    let Some(dragged_arc) = egui::DragAndDrop::payload::<NodeId>(ctx) else {
+        return;
+    };
+    let Some(pointer_pos) = ctx.pointer_interact_pos() else {
+        return;
+    };
+    let Some(name) = workspace.node_name(*dragged_arc) else {
+        return;
+    };
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    egui::Area::new(ui.make_persistent_id("rm_places_drag_preview"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(pointer_pos + egui::vec2(14.0, 14.0))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(palette.panel)
+                .stroke(Stroke::new(1.0, palette.accent))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(name).small().strong());
+                    if let Some(hint_text) = hint {
+                        ui.label(RichText::new(hint_text).small().color(palette.accent));
+                    }
+                });
+        });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_tree_node(
     ui: &mut egui::Ui,
@@ -332,12 +489,12 @@ fn draw_tree_node(
     history: &mut CommandHistory,
     node_id: NodeId,
     depth: usize,
+    dnd: &mut DragDropState,
     action: &mut PlacesAction,
 ) {
     let Some(meta) = node_display_meta(workspace, node_id) else {
         return;
     };
-    let mut visible = workspace.node_visible(node_id);
     let selected = state.selected_node == Some(node_id);
 
     let row_frame = if selected {
@@ -349,51 +506,19 @@ fn draw_tree_node(
         Frame::new().inner_margin(Margin::symmetric(4, 2))
     };
 
-    let (_, dropped) = ui.dnd_drop_zone::<NodeId, _>(row_frame, |ui| {
+    let frame_resp = row_frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
-            #[allow(clippy::cast_precision_loss)]
-            let indent = (depth as f32) * 14.0;
-            if indent > 0.0 {
-                ui.add_space(indent);
-            }
-
-            ui.dnd_drag_source(ui.make_persistent_id(("rm_dnd", node_id)), node_id, |ui| {
-                ui.label(
-                    RichText::new(icons::DOTS_SIX_VERTICAL)
-                        .small()
-                        .color(palette.muted),
-                );
-            });
-
-            if meta.is_folder {
-                let caret = if meta.expanded {
-                    icons::CARET_DOWN
-                } else {
-                    icons::CARET_RIGHT
-                };
-                if ui.add(egui::Button::new(caret).frame(false)).clicked()
-                    && let Some(rm_core::TreeNode {
-                        kind: TreeNodeKind::Folder(f),
-                        ..
-                    }) = workspace.nodes.get_mut(&node_id)
-                {
-                    f.expanded = !f.expanded;
-                    history.mark_dirty();
-                }
-            }
-
-            if ui.checkbox(&mut visible, "").changed() {
-                let old_visible = !visible;
-                history.execute(
-                    WorkspaceCommand::SetNodeVisible {
-                        node_id,
-                        old_visible,
-                        new_visible: visible,
-                    },
-                    workspace,
-                );
-            }
-
+            draw_node_leading_controls(
+                ui,
+                palette,
+                workspace,
+                history,
+                node_id,
+                depth,
+                meta.is_folder,
+                meta.expanded,
+            );
             draw_node_label_or_rename(
                 ui,
                 state,
@@ -411,20 +536,16 @@ fn draw_tree_node(
         });
     });
 
-    if let Some(dragged_id) = dropped
-        && *dragged_id != node_id
-    {
-        if meta.is_folder {
-            try_move_node(*dragged_id, Some(node_id), 0, workspace, history);
-        } else {
-            let target_idx = workspace
-                .children_of(meta.parent)
-                .iter()
-                .position(|&id| id == node_id)
-                .unwrap_or(0);
-            try_move_node(*dragged_id, meta.parent, target_idx, workspace, history);
-        }
-    }
+    let row_rect = frame_resp.response.rect;
+    handle_node_drop_target(
+        ui,
+        palette,
+        workspace,
+        node_id,
+        meta.is_folder,
+        row_rect,
+        dnd,
+    );
 
     if meta.is_folder && meta.expanded {
         for child_id in meta.children {
@@ -436,9 +557,106 @@ fn draw_tree_node(
                 history,
                 child_id,
                 depth + 1,
+                dnd,
                 action,
             );
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_node_leading_controls(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    node_id: NodeId,
+    depth: usize,
+    is_folder: bool,
+    expanded: bool,
+) {
+    #[allow(clippy::cast_precision_loss)]
+    let indent = (depth as f32) * 14.0;
+    if indent > 0.0 {
+        ui.add_space(indent);
+    }
+
+    let handle_resp = ui.add(
+        egui::Label::new(
+            RichText::new(icons::DOTS_SIX_VERTICAL)
+                .small()
+                .color(palette.muted),
+        )
+        .sense(egui::Sense::drag()),
+    );
+    if handle_resp.drag_started() {
+        egui::DragAndDrop::set_payload(ui.ctx(), node_id);
+    }
+    if handle_resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+
+    if is_folder {
+        let caret = if expanded {
+            icons::CARET_DOWN
+        } else {
+            icons::CARET_RIGHT
+        };
+        if ui.add(egui::Button::new(caret).frame(false)).clicked()
+            && let Some(rm_core::TreeNode {
+                kind: TreeNodeKind::Folder(f),
+                ..
+            }) = workspace.nodes.get_mut(&node_id)
+        {
+            f.expanded = !f.expanded;
+            history.mark_dirty();
+        }
+    }
+
+    let mut visible = workspace.node_visible(node_id);
+    if ui.checkbox(&mut visible, "").changed() {
+        let old_visible = !visible;
+        history.execute(
+            WorkspaceCommand::SetNodeVisible {
+                node_id,
+                old_visible,
+                new_visible: visible,
+            },
+            workspace,
+        );
+    }
+}
+
+fn handle_node_drop_target(
+    ui: &egui::Ui,
+    palette: &Palette,
+    workspace: &WorkspaceState,
+    node_id: NodeId,
+    is_folder: bool,
+    row_rect: egui::Rect,
+    dnd: &mut DragDropState,
+) {
+    let Some(dragged_arc) = egui::DragAndDrop::payload::<NodeId>(ui.ctx()) else {
+        return;
+    };
+    let Some(pointer_pos) = ui.ctx().pointer_interact_pos() else {
+        return;
+    };
+    if !row_rect.contains(pointer_pos) || !can_drop_on_node(workspace, *dragged_arc, node_id) {
+        return;
+    }
+    let zone = classify_drop_zone(row_rect, pointer_pos.y);
+    paint_drop_indicator(ui.painter(), row_rect, zone, palette);
+    if zone == DropZone::Inside && !is_folder {
+        dnd.hint = Some(strings::PLACES_DROP_CREATE_FOLDER);
+    }
+    if ui.input(|i| i.pointer.any_released()) && dnd.pending_drop.is_none() {
+        dnd.pending_drop = Some(PendingDrop::OnNode {
+            dragged_id: *dragged_arc,
+            target_id: node_id,
+            zone,
+        });
+        let _ = egui::DragAndDrop::take_payload::<NodeId>(ui.ctx());
     }
 }
 
@@ -503,7 +721,16 @@ fn draw_node_label_or_rename(
         } else {
             format!("{geom_icon} {label_text} ({feat_count})")
         };
-        let resp = ui.selectable_label(selected, RichText::new(text).small());
+        let resp = ui.add(
+            egui::Button::selectable(selected, RichText::new(text).small())
+                .sense(egui::Sense::click_and_drag()),
+        );
+        if resp.drag_started() {
+            egui::DragAndDrop::set_payload(ui.ctx(), node_id);
+        }
+        if resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
         if resp.clicked() {
             state.selected_node = Some(node_id);
         }
@@ -1263,37 +1490,91 @@ fn target_folder_for_new_item(
     }
 }
 
-fn try_move_node(
+fn try_move_node_to_slot(
     node_id: NodeId,
     new_parent: Option<NodeId>,
-    new_index: usize,
+    raw_insert_index: usize,
     workspace: &mut WorkspaceState,
     history: &mut CommandHistory,
-) {
-    let Some(node) = workspace.nodes.get(&node_id) else {
-        return;
-    };
-    let old_parent = node.parent;
-    let Some(old_index) = workspace
-        .children_of(old_parent)
-        .iter()
-        .position(|&id| id == node_id)
+) -> bool {
+    let Some(cmd) =
+        WorkspaceCommand::move_node_to_slot(workspace, node_id, new_parent, raw_insert_index)
     else {
-        return;
+        return false;
     };
-    if old_parent == new_parent && old_index == new_index {
-        return;
+    history.execute(cmd, workspace)
+}
+
+fn apply_node_drop(
+    dragged_id: NodeId,
+    target_id: NodeId,
+    zone: DropZone,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+) -> bool {
+    if !can_drop_on_node(workspace, dragged_id, target_id) {
+        return false;
     }
-    history.execute(
-        WorkspaceCommand::MoveNode {
-            node_id,
-            old_parent,
-            old_index,
-            new_parent,
-            new_index,
-        },
-        workspace,
-    );
+    let Some(target_node) = workspace.nodes.get(&target_id) else {
+        return false;
+    };
+    let target_parent = target_node.parent;
+    let (is_folder, expanded, has_children) = match &target_node.kind {
+        TreeNodeKind::Folder(folder) => (true, folder.expanded, !folder.children.is_empty()),
+        TreeNodeKind::Layer(_) => (false, false, false),
+    };
+
+    match zone {
+        DropZone::Before => {
+            let Some(idx) = workspace
+                .children_of(target_parent)
+                .iter()
+                .position(|&id| id == target_id)
+            else {
+                return false;
+            };
+            try_move_node_to_slot(dragged_id, target_parent, idx, workspace, history)
+        }
+        DropZone::After => {
+            if is_folder && expanded && has_children {
+                try_move_node_to_slot(dragged_id, Some(target_id), 0, workspace, history)
+            } else {
+                let Some(idx) = workspace
+                    .children_of(target_parent)
+                    .iter()
+                    .position(|&id| id == target_id)
+                else {
+                    return false;
+                };
+                try_move_node_to_slot(dragged_id, target_parent, idx + 1, workspace, history)
+            }
+        }
+        DropZone::Inside => {
+            if is_folder {
+                let end_idx = workspace.children_of(Some(target_id)).len();
+                try_move_node_to_slot(dragged_id, Some(target_id), end_idx, workspace, history)
+            } else {
+                let folder_id = NodeId::new();
+                let Some(cmd) = WorkspaceCommand::group_nodes_in_folder(
+                    workspace,
+                    dragged_id,
+                    target_id,
+                    folder_id,
+                    strings::PLACES_DEFAULT_FOLDER,
+                ) else {
+                    return false;
+                };
+                if history.execute(cmd, workspace) {
+                    state.selected_node = Some(folder_id);
+                    state.start_rename(folder_id, workspace);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
 }
 
 fn shift_node(
@@ -1864,5 +2145,329 @@ mod tests {
         );
         assert_eq!(state.renaming_node, Some(n1));
         assert_eq!(state.rename_buffer, "Editando");
+    }
+
+    fn run_places_frame_with_shapes(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        state: &mut PlacesPanelState,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let palette = Palette::new(ThemeMode::Dark, Accent::Blue);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_places_tab(
+                ui,
+                &palette,
+                state,
+                workspace,
+                history,
+                AlqueireKind::Paulista,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn find_text_center_in_shapes(
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Option<Pos2> {
+        fn walk(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(ts) if ts.galley.text().contains(needle) => {
+                    Some(ts.pos + ts.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|s| walk(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| walk(&cs.shape, needle))
+    }
+
+    #[test]
+    fn classifica_zonas_verticais_de_soltura() {
+        let row_rect = Rect::from_min_size(pos2(0.0, 100.0), vec2(200.0, 24.0));
+        assert_eq!(classify_drop_zone(row_rect, 102.0), DropZone::Before);
+        assert_eq!(classify_drop_zone(row_rect, 112.0), DropZone::Inside);
+        assert_eq!(classify_drop_zone(row_rect, 122.0), DropZone::After);
+    }
+
+    #[test]
+    fn dnd_reordena_antes_e_depois_sem_off_by_one_e_bloqueia_ciclos() {
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (a, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "A");
+        let (b, _, _) = add_sample_layer(&mut workspace, &mut history, None, 1, "B");
+        let (c, _, _) = add_sample_layer(&mut workspace, &mut history, None, 2, "C");
+
+        assert!(apply_node_drop(
+            a,
+            b,
+            DropZone::After,
+            &mut state,
+            &mut workspace,
+            &mut history
+        ));
+        assert_eq!(workspace.root_children, vec![b, a, c]);
+
+        assert!(apply_node_drop(
+            c,
+            b,
+            DropZone::Before,
+            &mut state,
+            &mut workspace,
+            &mut history
+        ));
+        assert_eq!(workspace.root_children, vec![c, b, a]);
+
+        assert!(!apply_node_drop(
+            a,
+            a,
+            DropZone::Inside,
+            &mut state,
+            &mut workspace,
+            &mut history
+        ));
+
+        let folder_id = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: folder_id,
+                parent: None,
+                index: 3,
+                name: "Pasta".to_owned(),
+            },
+            &mut workspace,
+        ));
+        let (child, _, _) =
+            add_sample_layer(&mut workspace, &mut history, Some(folder_id), 0, "Filha");
+
+        for zone in [DropZone::Before, DropZone::Inside, DropZone::After] {
+            assert!(!apply_node_drop(
+                folder_id,
+                child,
+                zone,
+                &mut state,
+                &mut workspace,
+                &mut history
+            ));
+        }
+    }
+
+    #[test]
+    fn dnd_soltar_no_centro_de_pasta_move_para_dentro_e_expande() {
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let folder_id = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: folder_id,
+                parent: None,
+                index: 0,
+                name: "Destino".to_owned(),
+            },
+            &mut workspace,
+        ));
+        let (existing_child, _, _) = add_sample_layer(
+            &mut workspace,
+            &mut history,
+            Some(folder_id),
+            0,
+            "Existente",
+        );
+        if let Some(rm_core::TreeNode {
+            kind: TreeNodeKind::Folder(folder),
+            ..
+        }) = workspace.nodes.get_mut(&folder_id)
+        {
+            folder.expanded = false;
+        }
+        let (layer_root, _, _) =
+            add_sample_layer(&mut workspace, &mut history, None, 1, "Arrastada");
+
+        assert!(apply_node_drop(
+            layer_root,
+            folder_id,
+            DropZone::Inside,
+            &mut state,
+            &mut workspace,
+            &mut history
+        ));
+        match &workspace.nodes[&folder_id].kind {
+            TreeNodeKind::Folder(folder) => {
+                assert!(folder.expanded);
+                assert_eq!(folder.children, vec![existing_child, layer_root]);
+            }
+            TreeNodeKind::Layer(_) => panic!("esperava pasta"),
+        }
+
+        let (layer_top, _, _) = add_sample_layer(&mut workspace, &mut history, None, 1, "Topo");
+        assert!(apply_node_drop(
+            layer_top,
+            folder_id,
+            DropZone::After,
+            &mut state,
+            &mut workspace,
+            &mut history
+        ));
+        assert_eq!(
+            workspace.children_of(Some(folder_id)),
+            &[layer_top, existing_child, layer_root]
+        );
+    }
+
+    #[test]
+    fn dnd_soltar_camada_no_centro_de_outra_camada_cria_pasta_e_inicia_renomeacao() {
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (l1, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "Camada 1");
+        let (l2, _, _) = add_sample_layer(&mut workspace, &mut history, None, 1, "Camada 2");
+
+        assert!(apply_node_drop(
+            l2,
+            l1,
+            DropZone::Inside,
+            &mut state,
+            &mut workspace,
+            &mut history
+        ));
+        assert_eq!(workspace.root_children.len(), 1);
+        let folder_id = workspace.root_children[0];
+        match &workspace.nodes[&folder_id].kind {
+            TreeNodeKind::Folder(folder) => {
+                assert!(folder.expanded);
+                assert_eq!(folder.children, vec![l1, l2]);
+            }
+            TreeNodeKind::Layer(_) => panic!("esperava pasta criada"),
+        }
+        assert_eq!(state.selected_node, Some(folder_id));
+        assert_eq!(state.renaming_node, Some(folder_id));
+        assert!(state.rename_focus_pending);
+
+        assert!(history.undo(&mut workspace));
+        assert_eq!(workspace.root_children, vec![l1, l2]);
+        assert!(!workspace.nodes.contains_key(&folder_id));
+    }
+
+    fn simulate_drag_and_drop(
+        ctx: &egui::Context,
+        from: Pos2,
+        to: Pos2,
+        state: &mut PlacesPanelState,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+    ) {
+        run_places_frame_with_shapes(
+            ctx,
+            vec![
+                Event::PointerMoved(from),
+                Event::PointerButton {
+                    pos: from,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            state,
+            workspace,
+            history,
+        );
+        run_places_frame_with_shapes(
+            ctx,
+            vec![Event::PointerMoved(from + vec2(12.0, 0.0))],
+            state,
+            workspace,
+            history,
+        );
+        run_places_frame_with_shapes(
+            ctx,
+            vec![Event::PointerMoved(to)],
+            state,
+            workspace,
+            history,
+        );
+        run_places_frame_with_shapes(
+            ctx,
+            vec![Event::PointerButton {
+                pos: to,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            state,
+            workspace,
+            history,
+        );
+    }
+
+    #[test]
+    fn dnd_headless_arraste_pela_linha_agrupa_camadas_e_move_para_raiz() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (l1, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "Camada Um");
+        let (l2, _, _) = add_sample_layer(&mut workspace, &mut history, None, 1, "Camada Dois");
+
+        let shapes1 = run_places_frame_with_shapes(
+            &ctx,
+            Vec::new(),
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        let pos_l1 = find_text_center_in_shapes(&shapes1, "Camada Um").expect("pos L1");
+        let pos_l2 = find_text_center_in_shapes(&shapes1, "Camada Dois").expect("pos L2");
+
+        simulate_drag_and_drop(
+            &ctx,
+            pos_l2,
+            pos_l1,
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+
+        assert_eq!(workspace.root_children.len(), 1);
+        let folder_id = workspace.root_children[0];
+        assert_eq!(workspace.children_of(Some(folder_id)), &[l1, l2]);
+        assert_eq!(state.renaming_node, Some(folder_id));
+
+        let shapes_after = run_places_frame_with_shapes(
+            &ctx,
+            vec![key_press_event(Key::Escape)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        let pos_root =
+            find_text_center_in_shapes(&shapes_after, strings::MY_PLACES).expect("pos root");
+        let pos_l2_child =
+            find_text_center_in_shapes(&shapes_after, "Camada Dois").expect("pos L2 filha");
+
+        simulate_drag_and_drop(
+            &ctx,
+            pos_l2_child,
+            pos_root,
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+
+        assert_eq!(workspace.root_children, vec![l2, folder_id]);
+        assert_eq!(workspace.children_of(Some(folder_id)), &[l1]);
     }
 }
