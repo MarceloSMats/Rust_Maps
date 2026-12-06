@@ -42,12 +42,24 @@ pub struct PlacesPanelState {
     pub selected_node: Option<NodeId>,
     pub renaming_node: Option<NodeId>,
     pub rename_buffer: String,
+    pub rename_focus_pending: bool,
     pub selected_features: Vec<(LayerId, FeatureId)>,
     pub pending_delete: Option<NodeId>,
     feat_prop_target: Option<(LayerId, FeatureId)>,
     feat_name_buf: String,
     feat_desc_buf: String,
     opacity_drag_start: Option<(LayerId, f32)>,
+}
+
+impl PlacesPanelState {
+    /// Inicia a renomeação inline para `node_id` carregando seu nome atual no buffer.
+    pub fn start_rename(&mut self, node_id: NodeId, workspace: &WorkspaceState) {
+        if let Some(name) = workspace.node_name(node_id) {
+            self.renaming_node = Some(node_id);
+            name.clone_into(&mut self.rename_buffer);
+            self.rename_focus_pending = true;
+        }
+    }
 }
 
 /// Renderiza toda a aba "Lugares".
@@ -64,21 +76,15 @@ pub fn show_places_tab(
     let mut action = draw_top_actions(ui, state, workspace, history);
 
     // Atalho F2 para renomear o nó selecionado.
-    if state.selected_node.is_some()
+    if let Some(node_id) = state.selected_node
         && state.renaming_node.is_none()
-        && ui.input(|i| i.key_pressed(Key::F2))
+        && state.pending_delete.is_none()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input(|i| {
+            !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::F2)
+        })
     {
-        state.renaming_node = state.selected_node;
-        if let Some(node_id) = state.selected_node {
-            if let Some(node) = workspace.nodes.get(&node_id) {
-                state.rename_buffer = match &node.kind {
-                    TreeNodeKind::Folder(folder) => folder.name.clone(),
-                    TreeNodeKind::Layer(lid) => {
-                        workspace.layers.get(lid).map_or_default(|l| l.name.clone())
-                    }
-                };
-            }
-        }
+        state.start_rename(node_id, workspace);
     }
 
     // Atalho Delete para excluir o nó selecionado (apenas fora de campos de texto).
@@ -190,13 +196,12 @@ fn draw_top_actions(
                     node_id,
                     parent: target_parent,
                     index: insert_idx,
-                    name: name.clone(),
+                    name,
                 },
                 workspace,
             ) {
                 state.selected_node = Some(node_id);
-                state.renaming_node = Some(node_id);
-                state.rename_buffer = name;
+                state.start_rename(node_id, workspace);
             }
         }
 
@@ -211,7 +216,6 @@ fn draw_top_actions(
             let node_id = NodeId::new();
             let style = rm_core::LayerStyle::preset_for_index(workspace.layers.len());
             let layer = VectorLayer::new_empty(strings::PLACES_DEFAULT_LAYER, style);
-            let name = layer.name.clone();
             if history.execute(
                 WorkspaceCommand::CreateLayer {
                     node_id,
@@ -222,8 +226,7 @@ fn draw_top_actions(
                 workspace,
             ) {
                 state.selected_node = Some(node_id);
-                state.renaming_node = Some(node_id);
-                state.rename_buffer = name;
+                state.start_rename(node_id, workspace);
             }
         }
 
@@ -455,11 +458,31 @@ fn draw_node_label_or_rename(
     action: &mut PlacesAction,
 ) {
     if state.renaming_node == Some(node_id) {
-        let edit = ui.add(TextEdit::singleline(&mut state.rename_buffer).desired_width(140.0));
-        edit.request_focus();
-        let commit = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let edit_id = ui.make_persistent_id(("rm_rename_edit", node_id));
+        let mut output = TextEdit::singleline(&mut state.rename_buffer)
+            .id(edit_id)
+            .desired_width(140.0)
+            .show(ui);
+        let edit = output.response;
+        if state.rename_focus_pending {
+            edit.request_focus();
+            output
+                .state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(state.rename_buffer.chars().count()),
+                )));
+            output.state.store(ui.ctx(), edit.id);
+            state.rename_focus_pending = false;
+            return;
+        }
         let cancel = ui.input(|i| i.key_pressed(Key::Escape));
-        if commit {
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        if cancel {
+            state.renaming_node = None;
+            state.rename_focus_pending = false;
+        } else if enter || edit.lost_focus() {
             let new_name = state.rename_buffer.trim().to_owned();
             if !new_name.is_empty() && new_name != label_text {
                 history.execute(
@@ -472,8 +495,7 @@ fn draw_node_label_or_rename(
                 );
             }
             state.renaming_node = None;
-        } else if cancel || edit.lost_focus() {
-            state.renaming_node = None;
+            state.rename_focus_pending = false;
         }
     } else {
         let text = if is_folder {
@@ -490,14 +512,11 @@ fn draw_node_label_or_rename(
                 *action = PlacesAction::ZoomToLayer(lid);
             } else if is_folder {
                 // Duplo-clique em pasta inicia renomeação.
-                state.renaming_node = Some(node_id);
-                label_text.clone_into(&mut state.rename_buffer);
+                state.start_rename(node_id, workspace);
             }
         }
         resp.context_menu(|ui| {
-            draw_node_context_menu(
-                ui, state, workspace, history, node_id, label_text, layer_id, action,
-            );
+            draw_node_context_menu(ui, state, workspace, history, node_id, layer_id, action);
         });
     }
 }
@@ -509,7 +528,6 @@ fn draw_node_context_menu(
     workspace: &mut WorkspaceState,
     history: &mut CommandHistory,
     node_id: NodeId,
-    label_text: &str,
     layer_id: Option<LayerId>,
     action: &mut PlacesAction,
 ) {
@@ -532,8 +550,7 @@ fn draw_node_context_menu(
         ui.close();
     }
     if ui.button(strings::PLACES_RENAME).clicked() {
-        state.renaming_node = Some(node_id);
-        label_text.clone_into(&mut state.rename_buffer);
+        state.start_rename(node_id, workspace);
         ui.close();
     }
     if ui.button(strings::PLACES_EXPORT).clicked() {
@@ -570,7 +587,6 @@ fn draw_selected_node_controls(
         state.selected_node = None;
         return;
     };
-    let label_text = workspace.node_name(node_id).unwrap_or_default().to_owned();
 
     ui.horizontal(|ui| {
         if ui
@@ -578,8 +594,7 @@ fn draw_selected_node_controls(
             .on_hover_text(strings::PLACES_RENAME)
             .clicked()
         {
-            state.renaming_node = Some(node_id);
-            state.rename_buffer = label_text;
+            state.start_rename(node_id, workspace);
         }
         if ui
             .button(icons::ARROW_UP)
@@ -1400,6 +1415,7 @@ fn execute_delete_node(
             .is_some_and(|ren| !workspace.nodes.contains_key(&ren))
         {
             state.renaming_node = None;
+            state.rename_focus_pending = false;
         }
         if state
             .pending_delete
@@ -1443,7 +1459,7 @@ fn delete_node(
 mod tests {
     use super::*;
     use crate::theme::{Accent, ThemeMode};
-    use egui::{Event, Modifiers, Pos2, Rect, vec2};
+    use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 
     fn run_places_frame(
         ctx: &egui::Context,
@@ -1655,5 +1671,198 @@ mod tests {
             &mut history,
         );
         assert_eq!(state.pending_delete, None);
+    }
+
+    #[test]
+    fn renomeacao_confirma_com_enter_e_marca_dirty_com_undo_redo() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (n1, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "Antigo");
+        state.selected_node = Some(n1);
+        let _ = history.take_dirty();
+
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::F2)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, Some(n1));
+        assert_eq!(state.rename_buffer, "Antigo");
+
+        "Novo Nome".clone_into(&mut state.rename_buffer);
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::Enter)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, None);
+        assert_eq!(workspace.node_name(n1), Some("Novo Nome"));
+        assert!(history.take_dirty());
+
+        assert!(history.undo(&mut workspace));
+        assert_eq!(workspace.node_name(n1), Some("Antigo"));
+        assert!(history.redo(&mut workspace));
+        assert_eq!(workspace.node_name(n1), Some("Novo Nome"));
+    }
+
+    #[test]
+    fn renomeacao_confirma_ao_perder_foco_clicando_fora() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (n1, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "Antigo");
+        state.selected_node = Some(n1);
+
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::F2)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, Some(n1));
+
+        "Nome Blur".clone_into(&mut state.rename_buffer);
+        run_places_frame(&ctx, Vec::new(), &mut state, &mut workspace, &mut history);
+        assert_eq!(state.renaming_node, Some(n1));
+
+        let outside = pos2(700.0, 500.0);
+        run_places_frame(
+            &ctx,
+            vec![
+                Event::PointerMoved(outside),
+                Event::PointerButton {
+                    pos: outside,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: outside,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, None);
+        assert_eq!(workspace.node_name(n1), Some("Nome Blur"));
+    }
+
+    #[test]
+    fn renomeacao_cancela_com_esc_sem_alterar_nome_nem_historico() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let f1 = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: f1,
+                parent: None,
+                index: 0,
+                name: "Original".to_owned(),
+            },
+            &mut workspace,
+        ));
+        state.selected_node = Some(f1);
+
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::F2)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, Some(f1));
+        let _ = history.take_dirty();
+
+        "Descartado".clone_into(&mut state.rename_buffer);
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::Escape)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, None);
+        assert_eq!(workspace.node_name(f1), Some("Original"));
+        assert!(!history.take_dirty());
+    }
+
+    #[test]
+    fn renomeacao_ignora_nome_vazio_ou_espacos() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (n1, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "Original");
+        state.selected_node = Some(n1);
+
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::F2)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, Some(n1));
+
+        "   ".clone_into(&mut state.rename_buffer);
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::Enter)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, None);
+        assert_eq!(workspace.node_name(n1), Some("Original"));
+    }
+
+    #[test]
+    fn atalho_f2_inicia_renomeacao_sem_duplicar_ou_resetar_buffer() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (n1, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "Original");
+        state.selected_node = Some(n1);
+
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::F2)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, Some(n1));
+        assert_eq!(state.rename_buffer, "Original");
+
+        "Editando".clone_into(&mut state.rename_buffer);
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::F2)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.renaming_node, Some(n1));
+        assert_eq!(state.rename_buffer, "Editando");
     }
 }

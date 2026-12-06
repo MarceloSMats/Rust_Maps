@@ -1551,7 +1551,6 @@ impl RustMapsApp {
             zoom_out,
             home,
             north,
-            f2_key,
             p_key,
             l_key,
             g_key,
@@ -1570,7 +1569,6 @@ impl RustMapsApp {
                 i.key_pressed(Key::Minus),
                 i.key_pressed(Key::Home),
                 bare && i.key_pressed(Key::N),
-                bare && i.key_pressed(Key::F2),
                 bare && i.key_pressed(Key::P),
                 bare && i.key_pressed(Key::L),
                 bare && i.key_pressed(Key::G),
@@ -1597,21 +1595,7 @@ impl RustMapsApp {
         if north {
             self.viewport.camera.reset_north();
         }
-        if f2_key {
-            if let Some(nid) = self.places_panel.selected_node {
-                self.places_panel.renaming_node = Some(nid);
-                if let Some(node) = self.workspace.nodes.get(&nid) {
-                    self.places_panel.rename_buffer = match &node.kind {
-                        rm_core::TreeNodeKind::Folder(folder) => folder.name.clone(),
-                        rm_core::TreeNodeKind::Layer(lid) => self
-                            .workspace
-                            .layers
-                            .get(lid)
-                            .map_or_default(|l| l.name.clone()),
-                    };
-                }
-            }
-        } else if p_key {
+        if p_key {
             self.switch_tool(ActiveTool::Placemark);
         } else if l_key {
             self.switch_tool(ActiveTool::Path);
