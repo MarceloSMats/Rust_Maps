@@ -60,6 +60,7 @@ pub fn show_places_tab(
     history: &mut CommandHistory,
     alqueire: AlqueireKind,
 ) -> PlacesAction {
+    let modal_was_open = state.pending_delete.is_some();
     let mut action = draw_top_actions(ui, state, workspace, history);
 
     // Atalho F2 para renomear o nó selecionado.
@@ -80,66 +81,22 @@ pub fn show_places_tab(
         }
     }
 
-    ui.add_space(6.0);
-
-    // Diálogo de confirmação de exclusão (mostrado quando pendente).
-    #[allow(clippy::collapsible_if)]
-    if let Some(node_id) = state.pending_delete.take() {
-        if let Some(node) = workspace.nodes.get(&node_id) {
-            let has_children =
-                matches!(&node.kind, TreeNodeKind::Folder(folder) if !folder.children.is_empty());
-            let layer_name = node.kind.as_layer().map_or_default(|lid| {
-                workspace
-                    .layers
-                    .get(&lid)
-                    .map_or_default(|l| l.name.clone())
-            });
-
-            let confirm_msg = if has_children {
-                strings::PLACES_CONFIRM_DELETE_FOLDER.to_owned()
-            } else if !layer_name.is_empty() {
-                format!("{} '{}'", strings::PLACES_CONFIRM_DELETE_LAYER, layer_name)
-            } else {
-                strings::PLACES_CONFIRM_DELETE_FOLDER.to_owned()
-            };
-
-            let mut confirm_delete = false;
-            egui::Window::new(strings::PLACES_CONFIRM_DELETE_TITLE)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(340.0)
-                .show(ui.ctx(), |ui| {
-                    ui.label(RichText::new(&confirm_msg).small());
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(strings::PLACES_CONFIRM_CANCEL_BTN).clicked() {
-                                confirm_delete = false;
-                            }
-                            if ui.button(strings::PLACES_CONFIRM_DELETE_BTN).clicked() {
-                                confirm_delete = true;
-                            }
-                        });
-                    });
-                });
-
-            if confirm_delete {
-                if let Some(snapshot) = WorkspaceCommand::snapshot_subtree(workspace, node_id) {
-                    history.execute(WorkspaceCommand::DeleteNode { snapshot }, workspace);
-                    if state.selected_node == Some(node_id) {
-                        state.selected_node = None;
-                    }
-                    // Limpa seleções de feições que pertençam a camadas excluídas.
-                    state.selected_features.retain(|(lid, fid)| {
-                        workspace
-                            .layers
-                            .get(lid)
-                            .is_some_and(|l| l.features.iter().any(|f| f.id != *fid))
-                    });
-                }
-            }
-        }
+    // Atalho Delete para excluir o nó selecionado (apenas fora de campos de texto).
+    if let Some(node_id) = state.selected_node
+        && state.renaming_node.is_none()
+        && state.pending_delete.is_none()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input(|i| {
+            !i.modifiers.command
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && i.key_pressed(Key::Delete)
+        })
+    {
+        delete_node(node_id, state, workspace, history);
     }
+
+    ui.add_space(6.0);
 
     // Cabeçalho "Meus Lugares" como zona de soltura para mover nós para a raiz.
     let (_, dropped_to_root) = ui.dnd_drop_zone::<NodeId, _>(Frame::NONE, |ui| {
@@ -201,6 +158,8 @@ pub fn show_places_tab(
             &mut action,
         );
     }
+
+    draw_delete_confirm_modal(ui.ctx(), state, workspace, history, modal_was_open);
 
     action
 }
@@ -1352,6 +1311,112 @@ fn shift_node(
     );
 }
 
+fn draw_delete_confirm_modal(
+    ctx: &egui::Context,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    modal_was_open: bool,
+) {
+    let Some(node_id) = state.pending_delete else {
+        return;
+    };
+    let Some(node) = workspace.nodes.get(&node_id) else {
+        state.pending_delete = None;
+        return;
+    };
+
+    let has_children =
+        matches!(&node.kind, TreeNodeKind::Folder(folder) if !folder.children.is_empty());
+    let layer_name = node.kind.as_layer().map_or_default(|lid| {
+        workspace
+            .layers
+            .get(&lid)
+            .map_or_default(|l| l.name.clone())
+    });
+
+    let confirm_msg = if has_children {
+        strings::PLACES_CONFIRM_DELETE_FOLDER.to_owned()
+    } else if !layer_name.is_empty() {
+        format!("{} '{}'", strings::PLACES_CONFIRM_DELETE_LAYER, layer_name)
+    } else {
+        strings::PLACES_CONFIRM_DELETE_FOLDER.to_owned()
+    };
+
+    let mut confirm_delete = false;
+    let mut cancel_delete = false;
+    egui::Window::new(strings::PLACES_CONFIRM_DELETE_TITLE)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(340.0)
+        .show(ctx, |ui| {
+            ui.label(RichText::new(&confirm_msg).small());
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(strings::PLACES_CONFIRM_CANCEL_BTN).clicked() {
+                        cancel_delete = true;
+                    }
+                    if ui.button(strings::PLACES_CONFIRM_DELETE_BTN).clicked() {
+                        confirm_delete = true;
+                    }
+                });
+            });
+        });
+
+    if modal_was_open {
+        let (esc, enter) = ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::Enter)));
+        if esc {
+            cancel_delete = true;
+        } else if enter {
+            confirm_delete = true;
+        }
+    }
+
+    if confirm_delete {
+        execute_delete_node(node_id, state, workspace, history);
+        state.pending_delete = None;
+    } else if cancel_delete {
+        state.pending_delete = None;
+    }
+}
+
+fn execute_delete_node(
+    node_id: NodeId,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+) {
+    if let Some(snapshot) = WorkspaceCommand::snapshot_subtree(workspace, node_id) {
+        history.execute(WorkspaceCommand::DeleteNode { snapshot }, workspace);
+        if state
+            .selected_node
+            .is_some_and(|sel| !workspace.nodes.contains_key(&sel))
+        {
+            state.selected_node = None;
+        }
+        if state
+            .renaming_node
+            .is_some_and(|ren| !workspace.nodes.contains_key(&ren))
+        {
+            state.renaming_node = None;
+        }
+        if state
+            .pending_delete
+            .is_some_and(|pend| !workspace.nodes.contains_key(&pend))
+        {
+            state.pending_delete = None;
+        }
+        // Limpa seleções de feições que pertençam a camadas excluídas.
+        state.selected_features.retain(|(lid, fid)| {
+            workspace
+                .layers
+                .get(lid)
+                .is_some_and(|l| l.features.iter().any(|f| f.id == *fid))
+        });
+    }
+}
+
 fn delete_node(
     node_id: NodeId,
     state: &mut PlacesPanelState,
@@ -1371,10 +1436,224 @@ fn delete_node(
     }
 
     // Caso contrário, exclui diretamente.
-    if let Some(snapshot) = WorkspaceCommand::snapshot_subtree(workspace, node_id) {
-        history.execute(WorkspaceCommand::DeleteNode { snapshot }, workspace);
-        if state.selected_node == Some(node_id) {
-            state.selected_node = None;
+    execute_delete_node(node_id, state, workspace, history);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Accent, ThemeMode};
+    use egui::{Event, Modifiers, Pos2, Rect, vec2};
+
+    fn run_places_frame(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        state: &mut PlacesPanelState,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+    ) {
+        let palette = Palette::new(ThemeMode::Dark, Accent::Blue);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_places_tab(
+                ui,
+                &palette,
+                state,
+                workspace,
+                history,
+                AlqueireKind::Paulista,
+            );
+        });
+        out.textures_delta.clear();
+    }
+
+    fn key_press_event(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
         }
+    }
+
+    fn add_sample_layer(
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        parent: Option<NodeId>,
+        index: usize,
+        name: &str,
+    ) -> (NodeId, LayerId, FeatureId) {
+        let node_id = NodeId::new();
+        let layer = WorkspaceState::create_sample_layer(name, 0);
+        let layer_id = layer.id;
+        let feat_id = layer.features[0].id;
+        assert!(history.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id,
+                parent,
+                index,
+                layer,
+            },
+            workspace,
+        ));
+        (node_id, layer_id, feat_id)
+    }
+
+    #[test]
+    fn exclusao_camada_mantem_modal_entre_frames_e_cancela_com_esc() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (n1, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "Camada 1");
+        delete_node(n1, &mut state, &mut workspace, &mut history);
+        assert_eq!(state.pending_delete, Some(n1));
+
+        // Frame 1 e Frame 2 sem entrada: o modal precisa continuar aberto aguardando decisão.
+        run_places_frame(&ctx, Vec::new(), &mut state, &mut workspace, &mut history);
+        assert_eq!(state.pending_delete, Some(n1));
+        assert!(workspace.nodes.contains_key(&n1));
+
+        run_places_frame(&ctx, Vec::new(), &mut state, &mut workspace, &mut history);
+        assert_eq!(state.pending_delete, Some(n1));
+        assert!(workspace.nodes.contains_key(&n1));
+
+        // Frame 3 com Esc: cancela e preserva a camada.
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::Escape)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.pending_delete, None);
+        assert!(workspace.nodes.contains_key(&n1));
+    }
+
+    #[test]
+    fn exclusao_camada_confirma_com_enter_limpa_selecoes_corretamente_e_suporta_undo() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (n1, l1_id, f1) = add_sample_layer(&mut workspace, &mut history, None, 0, "Camada 1");
+        let (_n2, l2_id, f2) = add_sample_layer(&mut workspace, &mut history, None, 1, "Camada 2");
+        state.selected_node = Some(n1);
+        state.selected_features = vec![(l1_id, f1), (l2_id, f2)];
+
+        delete_node(n1, &mut state, &mut workspace, &mut history);
+        run_places_frame(&ctx, Vec::new(), &mut state, &mut workspace, &mut history);
+        assert_eq!(state.pending_delete, Some(n1));
+
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::Enter)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.pending_delete, None);
+        assert!(!workspace.nodes.contains_key(&n1));
+        assert!(!workspace.layers.contains_key(&l1_id));
+        assert_eq!(state.selected_node, None);
+        assert_eq!(state.selected_features, vec![(l2_id, f2)]);
+
+        assert!(history.undo(&mut workspace));
+        assert!(workspace.nodes.contains_key(&n1));
+        assert!(workspace.layers.contains_key(&l1_id));
+    }
+
+    #[test]
+    fn exclusao_pasta_com_filhos_e_pasta_vazia() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let f_empty = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: f_empty,
+                parent: None,
+                index: 0,
+                name: "Vazia".to_owned(),
+            },
+            &mut workspace,
+        ));
+        delete_node(f_empty, &mut state, &mut workspace, &mut history);
+        assert_eq!(state.pending_delete, None);
+        assert!(!workspace.nodes.contains_key(&f_empty));
+        assert!(history.undo(&mut workspace));
+        assert!(workspace.nodes.contains_key(&f_empty));
+
+        let f_parent = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: f_parent,
+                parent: None,
+                index: 1,
+                name: "Com Filhos".to_owned(),
+            },
+            &mut workspace,
+        ));
+        let (l_child, l_child_id, _) =
+            add_sample_layer(&mut workspace, &mut history, Some(f_parent), 0, "Filha");
+        state.selected_node = Some(l_child);
+
+        delete_node(f_parent, &mut state, &mut workspace, &mut history);
+        run_places_frame(&ctx, Vec::new(), &mut state, &mut workspace, &mut history);
+        assert_eq!(state.pending_delete, Some(f_parent));
+
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::Enter)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.pending_delete, None);
+        assert!(!workspace.nodes.contains_key(&f_parent));
+        assert!(!workspace.nodes.contains_key(&l_child));
+        assert!(!workspace.layers.contains_key(&l_child_id));
+        assert_eq!(state.selected_node, None);
+    }
+
+    #[test]
+    fn atalho_delete_aciona_exclusao_apenas_fora_de_campo_de_texto() {
+        let ctx = egui::Context::default();
+        let mut state = PlacesPanelState::default();
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let (n1, _, _) = add_sample_layer(&mut workspace, &mut history, None, 0, "Camada Del");
+        state.selected_node = Some(n1);
+
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::Delete)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.pending_delete, Some(n1));
+
+        state.pending_delete = None;
+        state.renaming_node = Some(n1);
+        "Camada Del".clone_into(&mut state.rename_buffer);
+        run_places_frame(
+            &ctx,
+            vec![key_press_event(Key::Delete)],
+            &mut state,
+            &mut workspace,
+            &mut history,
+        );
+        assert_eq!(state.pending_delete, None);
     }
 }
