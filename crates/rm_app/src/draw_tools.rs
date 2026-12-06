@@ -1,0 +1,1870 @@
+//! Ferramentas interativas no mapa: desenho, edição de vértices e régua geodésica.
+
+use crate::places_panel::PlacesPanelState;
+use crate::settings::AlqueireKind;
+use crate::strings;
+use crate::theme::Palette;
+use crate::viewport::{MapOutput, MapViewport};
+use egui::{
+    Align2, Area, Color32, CornerRadius, FontId, Frame, Key, Margin, Order, Pos2, Rect, RichText,
+    Stroke, StrokeKind, Window, pos2, vec2,
+};
+use egui_phosphor::regular as icons;
+use geo_types::{
+    Coord, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon,
+};
+use rm_core::{
+    AttrValue, CommandHistory, Feature, FeatureId, LayerId, NodeId, SpatialIndexCache,
+    TreeNodeKind, VectorLayer, WorkspaceCommand, WorkspaceState, pick_feature,
+};
+use rm_crs::LonLat;
+use rm_geom::{
+    area_summary, format_area_pt, format_azimuth_pt, format_distance_pt, geodesic_circle_polygon,
+    geodesic_distance_and_azimuth, geodesic_line_length_m, geodesic_polygon_area_perimeter,
+    geodesic_ring_area_perimeter,
+};
+use rm_render::Camera;
+
+const VERTEX_HIT_PX: f32 = 10.0;
+const MIDPOINT_HIT_PX: f32 = 9.0;
+
+/// Ferramenta ativa no mapa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveTool {
+    #[default]
+    Navigate,
+    Placemark,
+    Polygon,
+    Path,
+    Circle,
+    EditVertices,
+    Ruler,
+}
+
+impl ActiveTool {
+    /// Indica se o botão esquerdo do mouse deve mover a câmera livremente.
+    #[must_use]
+    pub const fn allows_primary_pan(self) -> bool {
+        matches!(self, Self::Navigate)
+    }
+
+    /// Texto de status correspondente à ferramenta ativa.
+    #[must_use]
+    pub const fn status_hint(self) -> &'static str {
+        match self {
+            Self::Navigate => strings::STATUS_READY,
+            Self::Placemark => strings::TOOL_PLACEMARK,
+            Self::Polygon => strings::TOOL_POLYGON,
+            Self::Path => strings::TOOL_PATH,
+            Self::Circle => strings::TOOL_CIRCLE,
+            Self::EditVertices => strings::TOOL_EDIT_VERTICES,
+            Self::Ruler => strings::TOOL_RULER,
+        }
+    }
+}
+
+/// Submodo de medição da régua geodésica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RulerMode {
+    #[default]
+    Line,
+    Polygon,
+    Circle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VertexRef {
+    part: usize,
+    ring: usize,
+    vertex: usize,
+}
+
+#[derive(Debug, Clone)]
+enum EditDrag {
+    Vertex {
+        target: VertexRef,
+        original: Feature,
+    },
+    MoveFeature {
+        start: LonLat,
+        original: Feature,
+    },
+}
+
+/// Estado das ferramentas de desenho, edição de vértices e régua.
+#[derive(Debug, Default)]
+pub struct ToolsState {
+    pub draft_points: Vec<LonLat>,
+    pub circle_center: Option<LonLat>,
+    active_drag: Option<EditDrag>,
+    pub ruler_mode: RulerMode,
+    pub ruler_points: Vec<LonLat>,
+    /// Quando `true`, a régua está ativamente adicionando pontos/ajustando o raio.
+    /// Quando `false` mas há pontos, a medição está finalizada (mantida no mapa).
+    pub ruler_plotting: bool,
+    pub ruler_circle_center: Option<LonLat>,
+    pub ruler_circle_radius_m: f64,
+    ruler_circle_locked: bool,
+}
+
+impl ToolsState {
+    /// Cancela qualquer rascunho ou arrasto em andamento ao trocar/cancelar ferramenta.
+    pub fn cancel_active(&mut self, workspace: &mut WorkspaceState, places: &PlacesPanelState) {
+        self.restore_pending_drag(workspace, places);
+        self.draft_points.clear();
+        self.circle_center = None;
+        self.ruler_plotting = false;
+    }
+
+    fn restore_pending_drag(&mut self, workspace: &mut WorkspaceState, places: &PlacesPanelState) {
+        let Some(drag) = self.active_drag.take() else {
+            return;
+        };
+        let Some((layer_id, feature_id)) = places.selected_features.first().copied() else {
+            return;
+        };
+        let original = match drag {
+            EditDrag::Vertex { original, .. } | EditDrag::MoveFeature { original, .. } => original,
+        };
+        if let Some(layer) = workspace.layers.get_mut(&layer_id)
+            && let Some(slot) = layer.features.iter_mut().find(|f| f.id == feature_id)
+        {
+            *slot = original;
+            layer.bump_revision();
+        }
+    }
+
+    /// Processa cliques, arrastos e teclas de atalho da ferramenta ativa.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_input(
+        &mut self,
+        ctx: &egui::Context,
+        active_tool: &mut ActiveTool,
+        output: &MapOutput,
+        viewport: &MapViewport,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+        spatial_cache: &mut SpatialIndexCache,
+    ) {
+        let wants_kb = ctx.egui_wants_keyboard_input();
+        let (enter, esc, backspace, shift) = ctx.input(|i| {
+            (
+                !wants_kb && i.key_pressed(Key::Enter),
+                !wants_kb && i.key_pressed(Key::Escape),
+                !wants_kb && i.key_pressed(Key::Backspace),
+                i.modifiers.shift,
+            )
+        });
+
+        if esc {
+            self.handle_escape(active_tool, workspace, places);
+            return;
+        }
+
+        match *active_tool {
+            ActiveTool::Navigate => {}
+            ActiveTool::Placemark => {
+                if let Some(ll) = output.clicked_lonlat {
+                    let feature = create_point_feature(ll, next_feature_num(workspace));
+                    commit_new_feature(feature, workspace, history, places);
+                }
+            }
+            ActiveTool::Path => {
+                self.handle_poly_draft(
+                    false, output, viewport, enter, backspace, workspace, history, places,
+                );
+            }
+            ActiveTool::Polygon => {
+                self.handle_poly_draft(
+                    true, output, viewport, enter, backspace, workspace, history, places,
+                );
+            }
+            ActiveTool::Circle => {
+                self.handle_circle_draft(output, workspace, history, places);
+            }
+            ActiveTool::EditVertices => {
+                self.handle_vertex_edit(
+                    output,
+                    viewport,
+                    shift,
+                    workspace,
+                    history,
+                    places,
+                    spatial_cache,
+                );
+            }
+            ActiveTool::Ruler => {
+                self.handle_ruler_input(output, viewport, backspace);
+            }
+        }
+    }
+
+    fn handle_escape(
+        &mut self,
+        active_tool: &mut ActiveTool,
+        workspace: &mut WorkspaceState,
+        places: &PlacesPanelState,
+    ) {
+        match *active_tool {
+            ActiveTool::Navigate => {}
+            ActiveTool::Ruler => {
+                if self.ruler_plotting {
+                    // Encerra a plotagem mantendo a medição já feita (sem segmento até o cursor).
+                    self.ruler_plotting = false;
+                } else if !self.ruler_points.is_empty() || self.ruler_circle_center.is_some() {
+                    // Segunda ESC (ou medição já finalizada): limpa a medição.
+                    self.clear_ruler();
+                } else {
+                    *active_tool = ActiveTool::Navigate;
+                }
+            }
+            ActiveTool::EditVertices => {
+                if self.active_drag.is_some() {
+                    self.restore_pending_drag(workspace, places);
+                } else {
+                    *active_tool = ActiveTool::Navigate;
+                }
+            }
+            _ => {
+                if !self.draft_points.is_empty() || self.circle_center.is_some() {
+                    self.draft_points.clear();
+                    self.circle_center = None;
+                } else {
+                    *active_tool = ActiveTool::Navigate;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_poly_draft(
+        &mut self,
+        is_polygon: bool,
+        output: &MapOutput,
+        viewport: &MapViewport,
+        enter: bool,
+        backspace: bool,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+    ) {
+        if backspace {
+            self.draft_points.pop();
+        }
+        if let Some(ll) = output.clicked_lonlat
+            && !is_duplicate_screen_point(
+                self.draft_points.last().copied(),
+                ll,
+                viewport,
+                output.map_rect,
+            )
+        {
+            self.draft_points.push(ll);
+        }
+        let finish = enter || output.double_clicked_at.is_some();
+        let min_pts = if is_polygon { 3 } else { 2 };
+        if finish && self.draft_points.len() >= min_pts {
+            self.commit_poly_draft(is_polygon, workspace, history, places);
+        }
+    }
+
+    fn commit_poly_draft(
+        &mut self,
+        is_polygon: bool,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+    ) {
+        let min_pts = if is_polygon { 3 } else { 2 };
+        if self.draft_points.len() < min_pts {
+            return;
+        }
+        let idx = next_feature_num(workspace);
+        let feature = if is_polygon {
+            create_polygon_feature(&self.draft_points, idx)
+        } else {
+            create_path_feature(&self.draft_points, idx)
+        };
+        commit_new_feature(feature, workspace, history, places);
+        self.draft_points.clear();
+    }
+
+    fn handle_circle_draft(
+        &mut self,
+        output: &MapOutput,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+    ) {
+        let Some(ll) = output.clicked_lonlat else {
+            return;
+        };
+        if let Some(center) = self.circle_center {
+            let (radius_m, _) = geodesic_distance_and_azimuth(center, ll);
+            if radius_m >= 0.5 {
+                let feature = create_circle_feature(center, radius_m, next_feature_num(workspace));
+                commit_new_feature(feature, workspace, history, places);
+                self.circle_center = None;
+            }
+        } else {
+            self.circle_center = Some(ll);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_vertex_edit(
+        &mut self,
+        output: &MapOutput,
+        viewport: &MapViewport,
+        shift: bool,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+        spatial_cache: &mut SpatialIndexCache,
+    ) {
+        if self.active_drag.is_none()
+            && let Some(click_ll) = output.clicked_lonlat
+        {
+            self.pick_feature_if_outside_handles(
+                click_ll,
+                viewport,
+                output.map_rect,
+                workspace,
+                places,
+                spatial_cache,
+            );
+        }
+
+        let Some((layer_id, feature_id)) = places.selected_features.first().copied() else {
+            return;
+        };
+
+        if self.active_drag.is_none()
+            && let Some(sec_ll) = output.secondary_clicked_at
+        {
+            Self::try_remove_vertex_at(
+                sec_ll,
+                layer_id,
+                feature_id,
+                viewport,
+                output.map_rect,
+                workspace,
+                history,
+            );
+            return;
+        }
+
+        if self.active_drag.is_none()
+            && let Some(down_ll) = output.pointer_down_at
+        {
+            self.try_start_vertex_drag(
+                down_ll,
+                shift,
+                layer_id,
+                feature_id,
+                viewport,
+                output.map_rect,
+                workspace,
+            );
+        }
+
+        if let Some(drag_ll) = output.pointer_dragged_at {
+            self.apply_live_drag(layer_id, feature_id, drag_ll, workspace);
+        }
+
+        if output.pointer_released_at.is_some() {
+            self.commit_drag_release(layer_id, feature_id, workspace, history);
+        }
+    }
+
+    fn pick_feature_if_outside_handles(
+        &self,
+        click_ll: LonLat,
+        viewport: &MapViewport,
+        map_rect: Rect,
+        workspace: &WorkspaceState,
+        places: &mut PlacesPanelState,
+        spatial_cache: &mut SpatialIndexCache,
+    ) {
+        let _ = self;
+        let hit_handle = places.selected_features.first().and_then(|(lid, fid)| {
+            workspace
+                .layers
+                .get(lid)
+                .and_then(|l| l.features.iter().find(|f| f.id == *fid))
+                .filter(|f| {
+                    find_nearest_vertex(&f.geometry, click_ll, viewport, map_rect).is_some()
+                        || find_nearest_midpoint(&f.geometry, click_ll, viewport, map_rect)
+                            .is_some()
+                })
+        });
+        if hit_handle.is_none()
+            && let Some(picked) =
+                pick_feature(workspace, spatial_cache, click_ll, viewport.camera.zoom())
+        {
+            places.selected_features = vec![(picked.layer_id, picked.feature_id)];
+        }
+    }
+
+    fn try_remove_vertex_at(
+        sec_ll: LonLat,
+        layer_id: LayerId,
+        feature_id: FeatureId,
+        viewport: &MapViewport,
+        map_rect: Rect,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+    ) {
+        let Some(orig) = workspace
+            .layers
+            .get(&layer_id)
+            .and_then(|l| l.features.iter().find(|f| f.id == feature_id))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(vref) = find_nearest_vertex(&orig.geometry, sec_ll, viewport, map_rect) else {
+            return;
+        };
+        let mut updated = orig.clone();
+        if remove_vertex(&mut updated.geometry, vref) {
+            history.execute(
+                WorkspaceCommand::UpdateFeature {
+                    layer_id,
+                    feature_id,
+                    before: Box::new(orig),
+                    after: Box::new(updated),
+                },
+                workspace,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_start_vertex_drag(
+        &mut self,
+        down_ll: LonLat,
+        shift: bool,
+        layer_id: LayerId,
+        feature_id: FeatureId,
+        viewport: &MapViewport,
+        map_rect: Rect,
+        workspace: &mut WorkspaceState,
+    ) {
+        let Some(orig) = workspace
+            .layers
+            .get(&layer_id)
+            .and_then(|l| l.features.iter().find(|f| f.id == feature_id))
+            .cloned()
+        else {
+            return;
+        };
+
+        if shift {
+            self.active_drag = Some(EditDrag::MoveFeature {
+                start: down_ll,
+                original: orig,
+            });
+        } else if let Some(target) =
+            find_nearest_vertex(&orig.geometry, down_ll, viewport, map_rect)
+        {
+            self.active_drag = Some(EditDrag::Vertex {
+                target,
+                original: orig,
+            });
+        } else if let Some(mid) = find_nearest_midpoint(&orig.geometry, down_ll, viewport, map_rect)
+        {
+            let mut updated = orig.clone();
+            if let Some(inserted_ref) = insert_vertex(&mut updated.geometry, mid, down_ll) {
+                if let Some(layer_mut) = workspace.layers.get_mut(&layer_id)
+                    && let Some(slot) = layer_mut.features.iter_mut().find(|f| f.id == feature_id)
+                {
+                    *slot = updated;
+                    layer_mut.bump_revision();
+                }
+                self.active_drag = Some(EditDrag::Vertex {
+                    target: inserted_ref,
+                    original: orig,
+                });
+            }
+        }
+    }
+
+    fn apply_live_drag(
+        &self,
+        layer_id: LayerId,
+        feature_id: FeatureId,
+        drag_ll: LonLat,
+        workspace: &mut WorkspaceState,
+    ) {
+        let Some(drag) = &self.active_drag else {
+            return;
+        };
+        let Some(layer_mut) = workspace.layers.get_mut(&layer_id) else {
+            return;
+        };
+        let Some(slot) = layer_mut.features.iter_mut().find(|f| f.id == feature_id) else {
+            return;
+        };
+        match drag {
+            EditDrag::Vertex { target, .. } => {
+                set_vertex(&mut slot.geometry, *target, drag_ll);
+            }
+            EditDrag::MoveFeature { start, original } => {
+                let dlon = drag_ll.lon - start.lon;
+                let dlat = drag_ll.lat - start.lat;
+                slot.geometry = translate_geometry(&original.geometry, dlon, dlat);
+            }
+        }
+        layer_mut.bump_revision();
+    }
+
+    fn commit_drag_release(
+        &mut self,
+        layer_id: LayerId,
+        feature_id: FeatureId,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+    ) {
+        let Some(drag) = self.active_drag.take() else {
+            return;
+        };
+        let original = match drag {
+            EditDrag::Vertex { original, .. } | EditDrag::MoveFeature { original, .. } => original,
+        };
+        if let Some(current) = workspace
+            .layers
+            .get(&layer_id)
+            .and_then(|l| l.features.iter().find(|f| f.id == feature_id))
+            .cloned()
+            && current != original
+        {
+            history.execute(
+                WorkspaceCommand::UpdateFeature {
+                    layer_id,
+                    feature_id,
+                    before: Box::new(original),
+                    after: Box::new(current),
+                },
+                workspace,
+            );
+        }
+    }
+
+    fn handle_ruler_input(&mut self, output: &MapOutput, viewport: &MapViewport, backspace: bool) {
+        // Clique direito encerra a plotagem mantendo a medição já feita.
+        if output.secondary_clicked_at.is_some() && self.ruler_plotting {
+            self.ruler_plotting = false;
+            return;
+        }
+
+        if backspace && self.ruler_mode != RulerMode::Circle && self.ruler_plotting {
+            self.ruler_points.pop();
+        }
+
+        match self.ruler_mode {
+            RulerMode::Line | RulerMode::Polygon => {
+                if let Some(ll) = output.clicked_lonlat {
+                    if !self.ruler_plotting {
+                        // Novo clique esquerdo inicia uma nova medição.
+                        self.clear_ruler();
+                        self.ruler_plotting = true;
+                    }
+                    if !is_duplicate_screen_point(
+                        self.ruler_points.last().copied(),
+                        ll,
+                        viewport,
+                        output.map_rect,
+                    ) {
+                        self.ruler_points.push(ll);
+                    }
+                }
+            }
+            RulerMode::Circle => {
+                if let Some(hover_ll) = output.hover_lonlat
+                    && let Some(center) = self.ruler_circle_center
+                    && !self.ruler_circle_locked
+                {
+                    self.ruler_circle_radius_m = geodesic_distance_and_azimuth(center, hover_ll).0;
+                }
+                if let Some(click_ll) = output.clicked_lonlat {
+                    if self.ruler_circle_center.is_none() {
+                        // Inicia novo círculo: define o centro.
+                        self.clear_ruler();
+                        self.ruler_circle_center = Some(click_ll);
+                        self.ruler_circle_radius_m = 0.0;
+                        self.ruler_circle_locked = false;
+                        self.ruler_plotting = true;
+                    } else if !self.ruler_circle_locked {
+                        // Trava o raio e finaliza a plotagem.
+                        if let Some(center) = self.ruler_circle_center {
+                            self.ruler_circle_radius_m =
+                                geodesic_distance_and_azimuth(center, click_ll).0;
+                            self.ruler_circle_locked = true;
+                            self.ruler_plotting = false;
+                        }
+                    } else {
+                        // Círculo já finalizado: novo clique inicia uma nova medição.
+                        self.clear_ruler();
+                        self.ruler_circle_center = Some(click_ll);
+                        self.ruler_circle_radius_m = 0.0;
+                        self.ruler_circle_locked = false;
+                        self.ruler_plotting = true;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn clear_ruler(&mut self) {
+        self.ruler_points.clear();
+        self.ruler_plotting = false;
+        self.ruler_circle_center = None;
+        self.ruler_circle_radius_m = 0.0;
+        self.ruler_circle_locked = false;
+    }
+
+    /// Renderiza guias visuais de desenho, vértices e régua sobre o mapa.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_overlays(
+        &self,
+        painter: &egui::Painter,
+        viewport: &MapViewport,
+        rect: Rect,
+        palette: &Palette,
+        active_tool: ActiveTool,
+        hover_lonlat: Option<LonLat>,
+        workspace: &WorkspaceState,
+        places: &PlacesPanelState,
+    ) {
+        match active_tool {
+            ActiveTool::Path | ActiveTool::Polygon => {
+                draw_poly_draft_overlay(
+                    painter,
+                    viewport,
+                    rect,
+                    palette,
+                    &self.draft_points,
+                    hover_lonlat,
+                    active_tool == ActiveTool::Polygon,
+                );
+            }
+            ActiveTool::Circle => {
+                draw_circle_overlay(
+                    painter,
+                    viewport,
+                    rect,
+                    palette.accent,
+                    self.circle_center,
+                    hover_lonlat,
+                    None,
+                );
+            }
+            ActiveTool::EditVertices => {
+                if let Some((lid, fid)) = places.selected_features.first().copied()
+                    && let Some(feat) = workspace
+                        .layers
+                        .get(&lid)
+                        .and_then(|l| l.features.iter().find(|f| f.id == fid))
+                {
+                    draw_vertex_handles(painter, viewport, rect, palette, &feat.geometry);
+                }
+            }
+            ActiveTool::Ruler => {
+                self.draw_ruler_overlay(painter, viewport, rect, palette, hover_lonlat);
+            }
+            ActiveTool::Navigate | ActiveTool::Placemark => {}
+        }
+    }
+
+    fn draw_ruler_overlay(
+        &self,
+        painter: &egui::Painter,
+        viewport: &MapViewport,
+        rect: Rect,
+        palette: &Palette,
+        hover_lonlat: Option<LonLat>,
+    ) {
+        let color = Color32::from_rgb(245, 166, 35);
+        // Só desenha o segmento até o cursor enquanto a plotagem está ativa.
+        let hover = if self.ruler_plotting {
+            hover_lonlat
+        } else {
+            None
+        };
+        match self.ruler_mode {
+            RulerMode::Line | RulerMode::Polygon => {
+                draw_poly_draft_overlay(
+                    painter,
+                    viewport,
+                    rect,
+                    palette,
+                    &self.ruler_points,
+                    hover,
+                    self.ruler_mode == RulerMode::Polygon,
+                );
+                // Rótulos de distância em cada segmento medido.
+                for pair in self.ruler_points.windows(2) {
+                    let (dist, _) = geodesic_distance_and_azimuth(pair[0], pair[1]);
+                    let p0 = viewport.lonlat_to_screen(pair[0], rect);
+                    let p1 = viewport.lonlat_to_screen(pair[1], rect);
+                    let mid = pos2(f32::midpoint(p0.x, p1.x), f32::midpoint(p0.y, p1.y));
+                    draw_badge_label(painter, mid, &format_distance_pt(dist), color);
+                }
+            }
+            RulerMode::Circle => {
+                draw_circle_overlay(
+                    painter,
+                    viewport,
+                    rect,
+                    color,
+                    self.ruler_circle_center,
+                    if self.ruler_circle_locked {
+                        None
+                    } else {
+                        hover_lonlat
+                    },
+                    self.ruler_circle_locked
+                        .then_some(self.ruler_circle_radius_m),
+                );
+            }
+        }
+    }
+
+    /// Renderiza a barra flutuante de rascunho e a janela flutuante da régua geodésica.
+    ///
+    /// Retorna `Some(coords)` quando o usuário solicita abrir o perfil de elevação da régua.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_floating_ui(
+        &mut self,
+        ctx: &egui::Context,
+        rect: Rect,
+        palette: &Palette,
+        active_tool: &mut ActiveTool,
+        alqueire: AlqueireKind,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+    ) -> Option<Vec<LonLat>> {
+        if matches!(
+            *active_tool,
+            ActiveTool::Placemark
+                | ActiveTool::Path
+                | ActiveTool::Polygon
+                | ActiveTool::Circle
+                | ActiveTool::EditVertices
+        ) {
+            self.draw_draft_bar(ctx, rect, palette, active_tool, workspace, history, places);
+        }
+
+        if *active_tool == ActiveTool::Ruler {
+            return self.draw_ruler_window(
+                ctx,
+                rect,
+                palette,
+                active_tool,
+                alqueire,
+                workspace,
+                history,
+                places,
+            );
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_draft_bar(
+        &mut self,
+        ctx: &egui::Context,
+        rect: Rect,
+        palette: &Palette,
+        active_tool: &mut ActiveTool,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+    ) {
+        let hint = match *active_tool {
+            ActiveTool::Placemark => strings::DRAFT_HINT_POINT,
+            ActiveTool::Path => strings::DRAFT_HINT_PATH,
+            ActiveTool::Polygon => strings::DRAFT_HINT_POLYGON,
+            ActiveTool::Circle => {
+                if self.circle_center.is_some() {
+                    strings::DRAFT_HINT_CIRCLE_RADIUS
+                } else {
+                    strings::DRAFT_HINT_CIRCLE_CENTER
+                }
+            }
+            ActiveTool::EditVertices => {
+                if places.selected_features.is_empty() {
+                    strings::DRAFT_NO_FEATURE_EDIT
+                } else {
+                    strings::DRAFT_HINT_EDIT_VERTICES
+                }
+            }
+            _ => "",
+        };
+
+        Area::new(egui::Id::unique("rm_draft_floating_bar"))
+            .order(Order::Foreground)
+            .anchor(Align2::CENTER_TOP, vec2(0.0, 12.0))
+            .constrain_to(rect)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(palette.map_overlay_bg)
+                    .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.6)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(hint).small().color(palette.text));
+                            if matches!(*active_tool, ActiveTool::Path | ActiveTool::Polygon) {
+                                let min_pts = if *active_tool == ActiveTool::Polygon {
+                                    3
+                                } else {
+                                    2
+                                };
+                                if !self.draft_points.is_empty()
+                                    && ui.small_button(strings::DRAFT_UNDO_VERTEX).clicked()
+                                {
+                                    self.draft_points.pop();
+                                }
+                                if self.draft_points.len() >= min_pts
+                                    && ui.small_button(strings::DRAFT_FINISH).clicked()
+                                {
+                                    self.commit_poly_draft(
+                                        *active_tool == ActiveTool::Polygon,
+                                        workspace,
+                                        history,
+                                        places,
+                                    );
+                                }
+                            }
+                            if ui.small_button(strings::DRAFT_CANCEL).clicked() {
+                                self.cancel_active(workspace, places);
+                                *active_tool = ActiveTool::Navigate;
+                            }
+                        });
+                    });
+            });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_ruler_window(
+        &mut self,
+        ctx: &egui::Context,
+        rect: Rect,
+        palette: &Palette,
+        active_tool: &mut ActiveTool,
+        alqueire: AlqueireKind,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+    ) -> Option<Vec<LonLat>> {
+        let mut open = true;
+        let mut profile_coords = None;
+        Window::new(format!("{} {}", icons::RULER, strings::RULER_TITLE))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .constrain_to(rect)
+            .default_pos(pos2(rect.left() + 14.0, rect.top() + 14.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    for (mode, label) in [
+                        (RulerMode::Line, strings::RULER_MODE_LINE),
+                        (RulerMode::Polygon, strings::RULER_MODE_POLYGON),
+                        (RulerMode::Circle, strings::RULER_MODE_CIRCLE),
+                    ] {
+                        if ui
+                            .selectable_label(self.ruler_mode == mode, label)
+                            .clicked()
+                        {
+                            self.ruler_mode = mode;
+                            self.clear_ruler();
+                        }
+                    }
+                });
+                ui.separator();
+                self.draw_ruler_metrics(ui, palette, alqueire);
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if self.ruler_mode != RulerMode::Circle
+                        && !self.ruler_points.is_empty()
+                        && ui.small_button(strings::DRAFT_UNDO_VERTEX).clicked()
+                    {
+                        self.ruler_points.pop();
+                    }
+                    if ui.small_button(strings::RULER_CLEAR).clicked() {
+                        self.clear_ruler();
+                    }
+                    let can_save = match self.ruler_mode {
+                        RulerMode::Line => self.ruler_points.len() >= 2,
+                        RulerMode::Polygon => self.ruler_points.len() >= 3,
+                        RulerMode::Circle => {
+                            self.ruler_circle_center.is_some() && self.ruler_circle_radius_m >= 0.5
+                        }
+                    };
+                    if ui
+                        .add_enabled(can_save, egui::Button::new(strings::RULER_SAVE).small())
+                        .clicked()
+                    {
+                        self.save_ruler_to_places(alqueire, workspace, history, places);
+                    }
+                    if self.ruler_mode == RulerMode::Line
+                        && self.ruler_points.len() >= 2
+                        && ui
+                            .small_button(format!(
+                                "{} {}",
+                                icons::MOUNTAINS,
+                                strings::ELEV_PROFILE_TITLE
+                            ))
+                            .clicked()
+                    {
+                        profile_coords = Some(self.ruler_points.clone());
+                    }
+                });
+            });
+
+        if !open {
+            *active_tool = ActiveTool::Navigate;
+        }
+        profile_coords
+    }
+
+    fn draw_ruler_metrics(&self, ui: &mut egui::Ui, palette: &Palette, alqueire: AlqueireKind) {
+        match self.ruler_mode {
+            RulerMode::Line => {
+                if self.ruler_points.len() < 2 {
+                    ui.label(
+                        RichText::new(strings::RULER_HINT)
+                            .small()
+                            .color(palette.muted),
+                    );
+                    return;
+                }
+                let coords = lonlats_to_coords(&self.ruler_points);
+                let total = geodesic_line_length_m(&coords);
+                let n = self.ruler_points.len();
+                let (last_len, az) = geodesic_distance_and_azimuth(
+                    self.ruler_points[n - 2],
+                    self.ruler_points[n - 1],
+                );
+                metric_row(ui, strings::RULER_TOTAL_DIST, &format_distance_pt(total));
+                metric_row(ui, strings::RULER_LAST_SEG, &format_distance_pt(last_len));
+                metric_row(ui, strings::RULER_AZIMUTH, &format_azimuth_pt(az));
+            }
+            RulerMode::Polygon => {
+                if self.ruler_points.len() < 3 {
+                    ui.label(
+                        RichText::new(strings::RULER_HINT)
+                            .small()
+                            .color(palette.muted),
+                    );
+                    return;
+                }
+                let coords = lonlats_to_coords(&self.ruler_points);
+                let (area_m2, perim_m) = geodesic_ring_area_perimeter(&coords);
+                let summary = area_summary(area_m2, alqueire.sq_meters());
+                metric_row(ui, strings::RULER_PERIMETER, &format_distance_pt(perim_m));
+                metric_row(
+                    ui,
+                    strings::RULER_AREA,
+                    &format_area_pt(area_m2, alqueire.sq_meters(), "alq"),
+                );
+                metric_row(
+                    ui,
+                    alqueire.label(),
+                    &format!("{:.4} alq", summary.alqueires),
+                );
+            }
+            RulerMode::Circle => {
+                let Some(center) = self.ruler_circle_center else {
+                    ui.label(
+                        RichText::new(strings::RULER_HINT)
+                            .small()
+                            .color(palette.muted),
+                    );
+                    return;
+                };
+                let r = self.ruler_circle_radius_m;
+                let (area_m2, perim_m) = if r >= 0.5 {
+                    let poly = geodesic_circle_polygon(center, r, 72);
+                    geodesic_polygon_area_perimeter(&poly)
+                } else {
+                    (0.0, 0.0)
+                };
+                let summary = area_summary(area_m2, alqueire.sq_meters());
+                metric_row(ui, strings::RULER_RADIUS, &format_distance_pt(r));
+                metric_row(ui, strings::RULER_PERIMETER, &format_distance_pt(perim_m));
+                metric_row(
+                    ui,
+                    strings::RULER_AREA,
+                    &format_area_pt(area_m2, alqueire.sq_meters(), "alq"),
+                );
+                metric_row(
+                    ui,
+                    alqueire.label(),
+                    &format!("{:.4} alq", summary.alqueires),
+                );
+            }
+        }
+    }
+
+    fn save_ruler_to_places(
+        &self,
+        alqueire: AlqueireKind,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        places: &mut PlacesPanelState,
+    ) {
+        let idx = next_feature_num(workspace);
+        let mut feature = match self.ruler_mode {
+            RulerMode::Line => {
+                let mut f = create_path_feature(&self.ruler_points, idx);
+                f.name = format!("Medição Linha {idx}");
+                let coords = lonlats_to_coords(&self.ruler_points);
+                let total = geodesic_line_length_m(&coords);
+                f.attributes
+                    .insert("comprimento_m".to_owned(), AttrValue::Float(total));
+                f
+            }
+            RulerMode::Polygon => {
+                let mut f = create_polygon_feature(&self.ruler_points, idx);
+                f.name = format!("Medição Área {idx}");
+                let coords = lonlats_to_coords(&self.ruler_points);
+                let (area_m2, perim_m) = geodesic_ring_area_perimeter(&coords);
+                let summary = area_summary(area_m2, alqueire.sq_meters());
+                f.attributes
+                    .insert("area_m2".to_owned(), AttrValue::Float(area_m2));
+                f.attributes
+                    .insert("area_ha".to_owned(), AttrValue::Float(summary.ha));
+                f.attributes
+                    .insert("alqueires".to_owned(), AttrValue::Float(summary.alqueires));
+                f.attributes
+                    .insert("perimetro_m".to_owned(), AttrValue::Float(perim_m));
+                f
+            }
+            RulerMode::Circle => {
+                let Some(center) = self.ruler_circle_center else {
+                    return;
+                };
+                let mut f = create_circle_feature(center, self.ruler_circle_radius_m, idx);
+                f.name = format!("Medição Círculo {idx}");
+                let poly = geodesic_circle_polygon(center, self.ruler_circle_radius_m, 72);
+                let (area_m2, perim_m) = geodesic_polygon_area_perimeter(&poly);
+                let summary = area_summary(area_m2, alqueire.sq_meters());
+                f.attributes.insert(
+                    "raio_m".to_owned(),
+                    AttrValue::Float(self.ruler_circle_radius_m),
+                );
+                f.attributes
+                    .insert("area_m2".to_owned(), AttrValue::Float(area_m2));
+                f.attributes
+                    .insert("alqueires".to_owned(), AttrValue::Float(summary.alqueires));
+                f.attributes
+                    .insert("perimetro_m".to_owned(), AttrValue::Float(perim_m));
+                f
+            }
+        };
+        feature.description = format!("Salvo pela {}", strings::RULER_TITLE);
+        commit_new_feature(feature, workspace, history, places);
+    }
+}
+
+fn metric_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{label}:")).small());
+        ui.label(RichText::new(value).small().strong().monospace());
+    });
+}
+
+fn is_duplicate_screen_point(
+    prev: Option<LonLat>,
+    next: LonLat,
+    viewport: &MapViewport,
+    rect: Rect,
+) -> bool {
+    let Some(p0) = prev else {
+        return false;
+    };
+    let s0 = viewport.lonlat_to_screen(p0, rect);
+    let s1 = viewport.lonlat_to_screen(next, rect);
+    s0.distance(s1) < 2.5
+}
+
+fn next_feature_num(workspace: &WorkspaceState) -> usize {
+    workspace
+        .layers
+        .values()
+        .map(|l| l.features.len())
+        .sum::<usize>()
+        + 1
+}
+
+fn resolve_or_create_target_layer(
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    places: &mut PlacesPanelState,
+) -> LayerId {
+    if let Some((lid, _)) = places.selected_features.first()
+        && workspace.layers.contains_key(lid)
+    {
+        return *lid;
+    }
+    if let Some(nid) = places.selected_node
+        && let Some(node) = workspace.nodes.get(&nid)
+        && let TreeNodeKind::Layer(lid) = node.kind
+        && workspace.layers.contains_key(&lid)
+    {
+        return lid;
+    }
+    if let Some((&lid, _)) = workspace
+        .layers
+        .iter()
+        .find(|(_, l)| l.name == strings::DRAW_DEFAULT_LAYER)
+    {
+        return lid;
+    }
+
+    let node_id = NodeId::new();
+    let style = rm_core::LayerStyle::preset_for_index(workspace.layers.len());
+    let layer = VectorLayer::new_empty(strings::DRAW_DEFAULT_LAYER, style);
+    let layer_id = layer.id;
+    let index = workspace.root_children.len();
+    history.execute(
+        WorkspaceCommand::CreateLayer {
+            node_id,
+            parent: None,
+            index,
+            layer,
+        },
+        workspace,
+    );
+    places.selected_node = Some(node_id);
+    layer_id
+}
+
+pub(crate) fn commit_new_feature(
+    feature: Feature,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    places: &mut PlacesPanelState,
+) {
+    let layer_id = resolve_or_create_target_layer(workspace, history, places);
+    let fid = feature.id;
+    history.execute(
+        WorkspaceCommand::AddFeature { layer_id, feature },
+        workspace,
+    );
+    places.selected_features = vec![(layer_id, fid)];
+}
+
+fn create_point_feature(ll: LonLat, index: usize) -> Feature {
+    Feature::new(
+        format!("{} {index}", strings::DRAW_PLACEMARK_DEFAULT),
+        Geometry::Point(Point::new(ll.lon, ll.lat)),
+    )
+}
+
+fn create_path_feature(pts: &[LonLat], index: usize) -> Feature {
+    let coords: Vec<Coord<f64>> = pts.iter().map(|p| Coord { x: p.lon, y: p.lat }).collect();
+    Feature::new(
+        format!("{} {index}", strings::DRAW_PATH_DEFAULT),
+        Geometry::LineString(LineString::new(coords)),
+    )
+}
+
+fn create_polygon_feature(pts: &[LonLat], index: usize) -> Feature {
+    let mut coords: Vec<Coord<f64>> = pts.iter().map(|p| Coord { x: p.lon, y: p.lat }).collect();
+    if let (Some(first), Some(last)) = (coords.first().copied(), coords.last().copied())
+        && first != last
+    {
+        coords.push(first);
+    }
+    Feature::new(
+        format!("{} {index}", strings::DRAW_POLYGON_DEFAULT),
+        Geometry::Polygon(Polygon::new(LineString::new(coords), Vec::new())),
+    )
+}
+
+fn create_circle_feature(center: LonLat, radius_m: f64, index: usize) -> Feature {
+    let poly = geodesic_circle_polygon(center, radius_m, 72);
+    let mut feat = Feature::new(
+        format!("{} {index}", strings::DRAW_CIRCLE_DEFAULT),
+        Geometry::Polygon(poly),
+    );
+    feat.attributes
+        .insert("raio_m".to_owned(), AttrValue::Float(radius_m));
+    feat
+}
+
+fn lonlats_to_coords(pts: &[LonLat]) -> Vec<Coord<f64>> {
+    pts.iter().map(|p| Coord { x: p.lon, y: p.lat }).collect()
+}
+
+fn draw_poly_draft_overlay(
+    painter: &egui::Painter,
+    viewport: &MapViewport,
+    rect: Rect,
+    palette: &Palette,
+    points: &[LonLat],
+    hover_lonlat: Option<LonLat>,
+    closed: bool,
+) {
+    if points.is_empty() {
+        return;
+    }
+    let stroke_color = palette.accent;
+    let mut pts_preview: Vec<LonLat> = points.to_vec();
+    if let Some(h) = hover_lonlat {
+        pts_preview.push(h);
+    }
+    let screen_pts: Vec<Pos2> = pts_preview
+        .iter()
+        .map(|ll| viewport.lonlat_to_screen(*ll, rect))
+        .collect();
+
+    if closed && screen_pts.len() >= 3 {
+        painter.add(egui::Shape::convex_polygon(
+            screen_pts.clone(),
+            stroke_color.gamma_multiply(0.16),
+            Stroke::NONE,
+        ));
+    }
+    if screen_pts.len() >= 2 {
+        if closed && screen_pts.len() >= 3 {
+            let mut ring = screen_pts.clone();
+            ring.push(screen_pts[0]);
+            painter.line(ring, Stroke::new(2.0, stroke_color));
+        } else {
+            painter.line(screen_pts, Stroke::new(2.0, stroke_color));
+        }
+    }
+
+    for pt in points {
+        let p = viewport.lonlat_to_screen(*pt, rect);
+        painter.circle_filled(p, 4.5, Color32::WHITE);
+        painter.circle_stroke(p, 4.5, Stroke::new(1.5, stroke_color));
+    }
+
+    if let (Some(last), Some(hover)) = (points.last().copied(), hover_lonlat) {
+        let (dist, _) = geodesic_distance_and_azimuth(last, hover);
+        let h_pos = viewport.lonlat_to_screen(hover, rect);
+        draw_badge_label(
+            painter,
+            h_pos + vec2(14.0, -14.0),
+            &format_distance_pt(dist),
+            stroke_color,
+        );
+    }
+}
+
+fn draw_circle_overlay(
+    painter: &egui::Painter,
+    viewport: &MapViewport,
+    rect: Rect,
+    color: Color32,
+    center_opt: Option<LonLat>,
+    hover_lonlat: Option<LonLat>,
+    locked_radius_m: Option<f64>,
+) {
+    let Some(center) = center_opt else {
+        return;
+    };
+    let c_pos = viewport.lonlat_to_screen(center, rect);
+    painter.circle_filled(c_pos, 5.0, color);
+
+    let radius_m = locked_radius_m
+        .or_else(|| hover_lonlat.map(|h| geodesic_distance_and_azimuth(center, h).0));
+    let Some(r) = radius_m.filter(|r| *r >= 0.5) else {
+        return;
+    };
+
+    let poly = geodesic_circle_polygon(center, r, 72);
+    let screen_ring: Vec<Pos2> = poly
+        .exterior()
+        .0
+        .iter()
+        .map(|c| viewport.lonlat_to_screen(LonLat::new(c.x, c.y), rect))
+        .collect();
+    if screen_ring.len() >= 3 {
+        painter.line(screen_ring, Stroke::new(2.0, color));
+    }
+
+    let label_pos = hover_lonlat.map_or(c_pos + vec2(18.0, -14.0), |h| {
+        let h_pos = viewport.lonlat_to_screen(h, rect);
+        painter.line_segment([c_pos, h_pos], Stroke::new(1.5, color.gamma_multiply(0.8)));
+        pos2(
+            f32::midpoint(c_pos.x, h_pos.x),
+            f32::midpoint(c_pos.y, h_pos.y),
+        )
+    });
+    draw_badge_label(
+        painter,
+        label_pos,
+        &format!("r = {}", format_distance_pt(r)),
+        color,
+    );
+}
+
+fn draw_badge_label(painter: &egui::Painter, pos: Pos2, text: &str, accent: Color32) {
+    let font = FontId::monospace(11.0);
+    let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    let pad = vec2(6.0, 3.0);
+    let r = Rect::from_min_size(pos, galley.size() + pad * 2.0);
+    painter.rect_filled(
+        r,
+        CornerRadius::same(4),
+        Color32::from_rgba_unmultiplied(20, 24, 30, 215),
+    );
+    painter.rect_stroke(
+        r,
+        CornerRadius::same(4),
+        Stroke::new(1.0, accent),
+        StrokeKind::Inside,
+    );
+    painter.galley(r.min + pad, galley, Color32::WHITE);
+}
+
+fn draw_vertex_handles(
+    painter: &egui::Painter,
+    viewport: &MapViewport,
+    rect: Rect,
+    palette: &Palette,
+    geom: &Geometry<f64>,
+) {
+    for (_, ll) in collect_vertices(geom) {
+        let p = viewport.lonlat_to_screen(ll, rect);
+        painter.circle_filled(p, 5.0, Color32::WHITE);
+        painter.circle_stroke(p, 5.0, Stroke::new(2.0, palette.accent));
+    }
+    for (_, ll) in collect_midpoints(geom) {
+        let p = viewport.lonlat_to_screen(ll, rect);
+        painter.circle_filled(p, 3.5, palette.accent.gamma_multiply(0.75));
+        painter.circle_stroke(p, 3.5, Stroke::new(1.0, Color32::WHITE));
+    }
+}
+
+fn collect_vertices(geom: &Geometry<f64>) -> Vec<(VertexRef, LonLat)> {
+    let mut out = Vec::new();
+    match geom {
+        Geometry::Point(p) => out.push((
+            VertexRef {
+                part: 0,
+                ring: 0,
+                vertex: 0,
+            },
+            LonLat::new(p.x(), p.y()),
+        )),
+        Geometry::LineString(ls) => push_linestring_vertices(ls, 0, 0, false, &mut out),
+        Geometry::Polygon(poly) => push_polygon_vertices(poly, 0, &mut out),
+        Geometry::MultiPoint(mp) => {
+            for (idx, p) in mp.0.iter().enumerate() {
+                out.push((
+                    VertexRef {
+                        part: idx,
+                        ring: 0,
+                        vertex: 0,
+                    },
+                    LonLat::new(p.x(), p.y()),
+                ));
+            }
+        }
+        Geometry::MultiLineString(mls) => {
+            for (part, ls) in mls.0.iter().enumerate() {
+                push_linestring_vertices(ls, part, 0, false, &mut out);
+            }
+        }
+        Geometry::MultiPolygon(mpoly) => {
+            for (part, poly) in mpoly.0.iter().enumerate() {
+                push_polygon_vertices(poly, part, &mut out);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn push_linestring_vertices(
+    ls: &LineString<f64>,
+    part: usize,
+    ring: usize,
+    is_closed_ring: bool,
+    out: &mut Vec<(VertexRef, LonLat)>,
+) {
+    let coords = &ls.0;
+    let count = if is_closed_ring && coords.len() >= 2 && coords.first() == coords.last() {
+        coords.len() - 1
+    } else {
+        coords.len()
+    };
+    for (idx, c) in coords.iter().take(count).enumerate() {
+        out.push((
+            VertexRef {
+                part,
+                ring,
+                vertex: idx,
+            },
+            LonLat::new(c.x, c.y),
+        ));
+    }
+}
+
+fn push_polygon_vertices(poly: &Polygon<f64>, part: usize, out: &mut Vec<(VertexRef, LonLat)>) {
+    push_linestring_vertices(poly.exterior(), part, 0, true, out);
+    for (r_idx, hole) in poly.interiors().iter().enumerate() {
+        push_linestring_vertices(hole, part, r_idx + 1, true, out);
+    }
+}
+
+fn collect_midpoints(geom: &Geometry<f64>) -> Vec<(VertexRef, LonLat)> {
+    let mut out = Vec::new();
+    match geom {
+        Geometry::LineString(ls) => push_linestring_midpoints(ls, 0, 0, false, &mut out),
+        Geometry::Polygon(poly) => {
+            push_linestring_midpoints(poly.exterior(), 0, 0, true, &mut out);
+            for (r_idx, hole) in poly.interiors().iter().enumerate() {
+                push_linestring_midpoints(hole, 0, r_idx + 1, true, &mut out);
+            }
+        }
+        Geometry::MultiLineString(mls) => {
+            for (part, ls) in mls.0.iter().enumerate() {
+                push_linestring_midpoints(ls, part, 0, false, &mut out);
+            }
+        }
+        Geometry::MultiPolygon(mpoly) => {
+            for (part, poly) in mpoly.0.iter().enumerate() {
+                push_linestring_midpoints(poly.exterior(), part, 0, true, &mut out);
+                for (r_idx, hole) in poly.interiors().iter().enumerate() {
+                    push_linestring_midpoints(hole, part, r_idx + 1, true, &mut out);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn push_linestring_midpoints(
+    ls: &LineString<f64>,
+    part: usize,
+    ring: usize,
+    is_closed_ring: bool,
+    out: &mut Vec<(VertexRef, LonLat)>,
+) {
+    let coords = &ls.0;
+    let unique_len = if is_closed_ring && coords.len() >= 2 && coords.first() == coords.last() {
+        coords.len() - 1
+    } else {
+        coords.len()
+    };
+    if unique_len < 2 {
+        return;
+    }
+    let edges = if is_closed_ring {
+        unique_len
+    } else {
+        unique_len - 1
+    };
+    for i in 0..edges {
+        let a = coords[i];
+        let b = coords[(i + 1) % unique_len];
+        out.push((
+            VertexRef {
+                part,
+                ring,
+                vertex: i,
+            },
+            LonLat::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y)),
+        ));
+    }
+}
+
+fn find_nearest_vertex(
+    geom: &Geometry<f64>,
+    ll: LonLat,
+    viewport: &MapViewport,
+    rect: Rect,
+) -> Option<VertexRef> {
+    let target = viewport.lonlat_to_screen(ll, rect);
+    collect_vertices(geom)
+        .into_iter()
+        .filter_map(|(vref, v_ll)| {
+            let d = viewport.lonlat_to_screen(v_ll, rect).distance(target);
+            (d <= VERTEX_HIT_PX).then_some((vref, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(vref, _)| vref)
+}
+
+fn find_nearest_midpoint(
+    geom: &Geometry<f64>,
+    ll: LonLat,
+    viewport: &MapViewport,
+    rect: Rect,
+) -> Option<VertexRef> {
+    let target = viewport.lonlat_to_screen(ll, rect);
+    collect_midpoints(geom)
+        .into_iter()
+        .filter_map(|(vref, m_ll)| {
+            let d = viewport.lonlat_to_screen(m_ll, rect).distance(target);
+            (d <= MIDPOINT_HIT_PX).then_some((vref, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(vref, _)| vref)
+}
+
+fn set_vertex(geom: &mut Geometry<f64>, vref: VertexRef, ll: LonLat) {
+    let c = Coord {
+        x: ll.lon,
+        y: ll.lat,
+    };
+    match geom {
+        Geometry::Point(p) => *p = Point::new(ll.lon, ll.lat),
+        Geometry::LineString(ls) => set_linestring_coord(ls, vref.vertex, c, false),
+        Geometry::Polygon(poly) => set_polygon_coord(poly, vref, c),
+        Geometry::MultiPoint(mp) => {
+            if let Some(p) = mp.0.get_mut(vref.part) {
+                *p = Point::new(ll.lon, ll.lat);
+            }
+        }
+        Geometry::MultiLineString(mls) => {
+            if let Some(ls) = mls.0.get_mut(vref.part) {
+                set_linestring_coord(ls, vref.vertex, c, false);
+            }
+        }
+        Geometry::MultiPolygon(mpoly) => {
+            if let Some(poly) = mpoly.0.get_mut(vref.part) {
+                set_polygon_coord(poly, vref, c);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn set_linestring_coord(ls: &mut LineString<f64>, idx: usize, coord: Coord<f64>, closed: bool) {
+    if let Some(slot) = ls.0.get_mut(idx) {
+        *slot = coord;
+    }
+    if closed && idx == 0 && ls.0.len() >= 2 {
+        let last_idx = ls.0.len() - 1;
+        ls.0[last_idx] = coord;
+    }
+}
+
+fn set_polygon_coord(poly: &mut Polygon<f64>, vref: VertexRef, coord: Coord<f64>) {
+    poly.exterior_mut(|ext| {
+        if vref.ring == 0 {
+            set_linestring_coord(ext, vref.vertex, coord, true);
+        }
+    });
+    if vref.ring > 0 {
+        poly.interiors_mut(|rings| {
+            if let Some(hole) = rings.get_mut(vref.ring - 1) {
+                set_linestring_coord(hole, vref.vertex, coord, true);
+            }
+        });
+    }
+}
+
+fn insert_vertex(geom: &mut Geometry<f64>, edge: VertexRef, ll: LonLat) -> Option<VertexRef> {
+    let coord = Coord {
+        x: ll.lon,
+        y: ll.lat,
+    };
+    let insert_at = edge.vertex + 1;
+    let new_ref = VertexRef {
+        part: edge.part,
+        ring: edge.ring,
+        vertex: insert_at,
+    };
+    match geom {
+        Geometry::LineString(ls) => {
+            ls.0.insert(insert_at.min(ls.0.len()), coord);
+            Some(new_ref)
+        }
+        Geometry::Polygon(poly) => {
+            insert_polygon_coord(poly, edge.ring, insert_at, coord).then_some(new_ref)
+        }
+        Geometry::MultiLineString(mls) => {
+            let ls = mls.0.get_mut(edge.part)?;
+            ls.0.insert(insert_at.min(ls.0.len()), coord);
+            Some(new_ref)
+        }
+        Geometry::MultiPolygon(mpoly) => {
+            let poly = mpoly.0.get_mut(edge.part)?;
+            insert_polygon_coord(poly, edge.ring, insert_at, coord).then_some(new_ref)
+        }
+        _ => None,
+    }
+}
+
+fn insert_polygon_coord(
+    poly: &mut Polygon<f64>,
+    ring: usize,
+    insert_at: usize,
+    coord: Coord<f64>,
+) -> bool {
+    let mut ok = false;
+    if ring == 0 {
+        poly.exterior_mut(|ext| {
+            let limit = ext.0.len().saturating_sub(1);
+            ext.0.insert(insert_at.min(limit), coord);
+            ensure_closed_ring(&mut ext.0);
+            ok = true;
+        });
+    } else {
+        poly.interiors_mut(|rings| {
+            if let Some(hole) = rings.get_mut(ring - 1) {
+                let limit = hole.0.len().saturating_sub(1);
+                hole.0.insert(insert_at.min(limit), coord);
+                ensure_closed_ring(&mut hole.0);
+                ok = true;
+            }
+        });
+    }
+    ok
+}
+
+fn remove_vertex(geom: &mut Geometry<f64>, vref: VertexRef) -> bool {
+    match geom {
+        Geometry::LineString(ls) => remove_from_linestring(ls, vref.vertex, false),
+        Geometry::Polygon(poly) => remove_from_polygon(poly, vref),
+        Geometry::MultiLineString(mls) => mls
+            .0
+            .get_mut(vref.part)
+            .is_some_and(|ls| remove_from_linestring(ls, vref.vertex, false)),
+        Geometry::MultiPolygon(mpoly) => mpoly
+            .0
+            .get_mut(vref.part)
+            .is_some_and(|poly| remove_from_polygon(poly, vref)),
+        _ => false,
+    }
+}
+
+fn remove_from_linestring(ls: &mut LineString<f64>, idx: usize, closed: bool) -> bool {
+    if closed {
+        let unique = if ls.0.len() >= 2 && ls.0.first() == ls.0.last() {
+            ls.0.len() - 1
+        } else {
+            ls.0.len()
+        };
+        if unique <= 3 || idx >= unique {
+            return false;
+        }
+        ls.0.remove(idx);
+        if idx == 0 && !ls.0.is_empty() {
+            let first = ls.0[0];
+            if let Some(last) = ls.0.last_mut() {
+                *last = first;
+            }
+        }
+        ensure_closed_ring(&mut ls.0);
+        true
+    } else {
+        if ls.0.len() <= 2 || idx >= ls.0.len() {
+            return false;
+        }
+        ls.0.remove(idx);
+        true
+    }
+}
+
+fn remove_from_polygon(poly: &mut Polygon<f64>, vref: VertexRef) -> bool {
+    let mut ok = false;
+    if vref.ring == 0 {
+        poly.exterior_mut(|ext| ok = remove_from_linestring(ext, vref.vertex, true));
+    } else {
+        poly.interiors_mut(|rings| {
+            if let Some(hole) = rings.get_mut(vref.ring - 1) {
+                ok = remove_from_linestring(hole, vref.vertex, true);
+            }
+        });
+    }
+    ok
+}
+
+fn ensure_closed_ring(coords: &mut Vec<Coord<f64>>) {
+    if let (Some(&first), Some(&last)) = (coords.first(), coords.last())
+        && first != last
+    {
+        coords.push(first);
+    }
+}
+
+fn shift_coord(c: Coord<f64>, dlon: f64, dlat: f64) -> Coord<f64> {
+    Coord {
+        x: (c.x + dlon).clamp(-180.0, 180.0),
+        y: (c.y + dlat).clamp(-85.051_128_78, 85.051_128_78),
+    }
+}
+
+fn translate_linestring(ls: &LineString<f64>, dlon: f64, dlat: f64) -> LineString<f64> {
+    LineString::new(ls.0.iter().map(|&c| shift_coord(c, dlon, dlat)).collect())
+}
+
+fn translate_polygon(poly: &Polygon<f64>, dlon: f64, dlat: f64) -> Polygon<f64> {
+    Polygon::new(
+        translate_linestring(poly.exterior(), dlon, dlat),
+        poly.interiors()
+            .iter()
+            .map(|r| translate_linestring(r, dlon, dlat))
+            .collect(),
+    )
+}
+
+fn translate_geometry(geom: &Geometry<f64>, dlon: f64, dlat: f64) -> Geometry<f64> {
+    match geom {
+        Geometry::Point(p) => {
+            let c = shift_coord(Coord { x: p.x(), y: p.y() }, dlon, dlat);
+            Geometry::Point(Point::new(c.x, c.y))
+        }
+        Geometry::LineString(ls) => Geometry::LineString(translate_linestring(ls, dlon, dlat)),
+        Geometry::Polygon(poly) => Geometry::Polygon(translate_polygon(poly, dlon, dlat)),
+        Geometry::MultiPoint(mp) => Geometry::MultiPoint(MultiPoint::new(
+            mp.0.iter()
+                .map(|p| {
+                    let c = shift_coord(Coord { x: p.x(), y: p.y() }, dlon, dlat);
+                    Point::new(c.x, c.y)
+                })
+                .collect(),
+        )),
+        Geometry::MultiLineString(mls) => Geometry::MultiLineString(MultiLineString::new(
+            mls.0
+                .iter()
+                .map(|ls| translate_linestring(ls, dlon, dlat))
+                .collect(),
+        )),
+        Geometry::MultiPolygon(mpoly) => Geometry::MultiPolygon(MultiPolygon::new(
+            mpoly
+                .0
+                .iter()
+                .map(|poly| translate_polygon(poly, dlon, dlat))
+                .collect(),
+        )),
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rm_crs::LonLat;
+
+    fn test_rect() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0))
+    }
+
+    #[test]
+    fn regua_clique_direito_encerra_esclimpa_novo_clique() {
+        let mut tools = ToolsState {
+            ruler_mode: RulerMode::Line,
+            ..Default::default()
+        };
+        let mut viewport = MapViewport::default();
+        viewport.camera.zoom = 15.0;
+
+        // Primeiro clique esquerdo inicia a medição.
+        let out = MapOutput {
+            map_rect: test_rect(),
+            clicked_lonlat: Some(LonLat::new(-46.0, -23.0)),
+            ..Default::default()
+        };
+        tools.handle_ruler_input(&out, &viewport, false);
+        assert_eq!(tools.ruler_points.len(), 1);
+        assert!(tools.ruler_plotting);
+
+        // Segundo clique esquerdo adiciona ponto.
+        let out = MapOutput {
+            map_rect: test_rect(),
+            clicked_lonlat: Some(LonLat::new(-46.1, -23.1)),
+            ..Default::default()
+        };
+        tools.handle_ruler_input(&out, &viewport, false);
+        assert_eq!(tools.ruler_points.len(), 2);
+        assert!(tools.ruler_plotting);
+
+        // Clique direito encerra a plotagem mantendo os pontos.
+        let out = MapOutput {
+            map_rect: test_rect(),
+            secondary_clicked_at: Some(LonLat::new(-46.2, -23.2)),
+            ..Default::default()
+        };
+        tools.handle_ruler_input(&out, &viewport, false);
+        assert!(!tools.ruler_plotting);
+        assert_eq!(tools.ruler_points.len(), 2);
+
+        // Novo clique esquerdo inicia uma nova medição (limpa os pontos anteriores).
+        let out = MapOutput {
+            map_rect: test_rect(),
+            clicked_lonlat: Some(LonLat::new(-47.0, -24.0)),
+            ..Default::default()
+        };
+        tools.handle_ruler_input(&out, &viewport, false);
+        assert!(tools.ruler_plotting);
+        assert_eq!(tools.ruler_points.len(), 1);
+        assert_eq!(tools.ruler_points[0], LonLat::new(-47.0, -24.0));
+
+        // ESC enquanto está plotando: encerra a plotagem mantendo o ponto.
+        let mut active_tool = ActiveTool::Ruler;
+        let mut workspace = WorkspaceState::default();
+        let places = PlacesPanelState::default();
+        tools.handle_escape(&mut active_tool, &mut workspace, &places);
+        assert!(!tools.ruler_plotting);
+        assert_eq!(tools.ruler_points.len(), 1);
+
+        // Segunda ESC (não está plotando e há pontos): limpa a medição.
+        tools.handle_escape(&mut active_tool, &mut workspace, &places);
+        assert_eq!(tools.ruler_points, [] as [rm_crs::LonLat; 0]);
+        assert!(!tools.ruler_plotting);
+
+        // ESC sem medição: muda para Navegar.
+        tools.handle_escape(&mut active_tool, &mut workspace, &places);
+        assert_eq!(active_tool, ActiveTool::Navigate);
+    }
+
+    #[test]
+    fn regua_esc_encerra_plotagem_mantendo_pontos() {
+        let mut tools = ToolsState {
+            ruler_mode: RulerMode::Polygon,
+            ..Default::default()
+        };
+        let mut viewport = MapViewport::default();
+        viewport.camera.zoom = 15.0;
+
+        let out = MapOutput {
+            map_rect: test_rect(),
+            clicked_lonlat: Some(LonLat::new(-46.0, -23.0)),
+            ..Default::default()
+        };
+        tools.handle_ruler_input(&out, &viewport, false);
+        let out = MapOutput {
+            map_rect: test_rect(),
+            clicked_lonlat: Some(LonLat::new(-46.1, -23.1)),
+            ..Default::default()
+        };
+        tools.handle_ruler_input(&out, &viewport, false);
+        let out = MapOutput {
+            map_rect: test_rect(),
+            clicked_lonlat: Some(LonLat::new(-46.1, -23.0)),
+            ..Default::default()
+        };
+        tools.handle_ruler_input(&out, &viewport, false);
+        assert_eq!(tools.ruler_points.len(), 3);
+        assert!(tools.ruler_plotting);
+
+        // ESC encerra a plotagem mantendo os pontos.
+        let mut active_tool = ActiveTool::Ruler;
+        let mut workspace = WorkspaceState::default();
+        let places = PlacesPanelState::default();
+        tools.handle_escape(&mut active_tool, &mut workspace, &places);
+        assert!(!tools.ruler_plotting);
+        assert_eq!(tools.ruler_points.len(), 3);
+
+        // Segunda ESC limpa.
+        tools.handle_escape(&mut active_tool, &mut workspace, &places);
+        assert_eq!(tools.ruler_points, [] as [rm_crs::LonLat; 0]);
+        assert!(!tools.ruler_plotting);
+    }
+}

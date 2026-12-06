@@ -1,0 +1,62 @@
+[
+  {
+    "id": "esri-world-imagery",
+    "name": "Esri Satélite (World Imagery)",
+    "category": "Basemap",
+    "url_template": "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    "subdomains": [],
+    "scheme": "Xyz",
+    "min_zoom": 0,
+    "max_zoom": 19,
+    "attribution": "© Esri, Maxar, Earthstar Geographics, CNES/Airbus DS",
+    "built_in": true
+  },
+  {
+    "id": "esri-world-topo",
+    "name": "Esri Topográfico",
+    "category": "Basemap",
+    "url_template": "https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+    "subdomains": [],
+    "scheme": "Xyz",
+    "min_zoom": 0,
+    "max_zoom": 19,
+    "attribution": "© Esri, HERE, Garmin, OpenStreetMap, GIS User Community",
+    "built_in": true
+  },
+  {
+    "id": "esri-world-street",
+    "name": "Esri Ruas",
+    "category": "Basemap",
+    "url_template": "https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+    "subdomains": [],
+    "scheme": "Xyz",
+    "min_zoom": 0,
+    "max_zoom": 19,
+    "attribution": "© Esri, HERE, Garmin, USGS, NGA",
+    "built_in": true
+  },
+  {
+    "id": "osm-standard",
+    "name": "OpenStreetMap Padrão",
+    "category": "Basemap",
+    "url_template": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "subdomains": [],
+    "scheme": "Xyz",
+    "min_zoom": 0,
+    "max_zoom": 19,
+    "attribution": "© Contribuidores do OpenStreetMap",
+    "built_in": true
+  },
+  {
+    "id": "eox-sentinel2",
+    "name": "EOX Sentinel-2 Cloudless",
+    "category": "Basemap",
+    "url_template": "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2021_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg",
+    "subdomains": [],
+    "scheme": "Xyz",
+    "min_zoom": 0,
+    "max_zoom": 15,
+    "attribution": "© EOX IT Services GmbH (Sentinel-2 Copernicus)",
+    "built_in": true
+  }
+]

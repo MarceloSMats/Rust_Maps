@@ -1,0 +1,22 @@
+[package]
+name = "rm_crs"
+description = "Sistemas de coordenadas, Web Mercator e formatação de coordenadas do RustMaps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+crs-definitions.workspace = true
+geo-types.workspace = true
+proj4rs.workspace = true
+serde = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[lints]
+workspace = true

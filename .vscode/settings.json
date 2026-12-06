@@ -1,0 +1,8 @@
+{
+  "terminal.integrated.env.windows": {
+    "CARGO_HOME": "${workspaceFolder}\\.venv\\cargo"
+  },
+  "rust-analyzer.server.extraEnv": {
+    "CARGO_HOME": "${workspaceFolder}\\.venv\\cargo"
+  }
+}

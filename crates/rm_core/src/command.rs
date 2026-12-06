@@ -1,0 +1,958 @@
+//! Padrão Comando para edição da árvore/camadas com Desfazer/Refazer e controle de autosave.
+
+use crate::ids::{FeatureId, LayerId, NodeId};
+use crate::model::{
+    AttrValue, Feature, FeatureLabelOverride, Folder, TreeNode, TreeNodeKind, VectorLayer,
+    WorkspaceState,
+};
+use crate::style::LayerStyle;
+use crate::symbology::{LabelConfig, Symbology};
+
+/// Instantâneo de uma subárvore removida para permitir restauração exata no Desfazer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubtreeSnapshot {
+    pub root_id: NodeId,
+    pub parent: Option<NodeId>,
+    pub index: usize,
+    pub nodes: Vec<TreeNode>,
+    pub layers: Vec<VectorLayer>,
+}
+
+/// Ações reversíveis sobre "Meus Lugares".
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkspaceCommand {
+    CreateFolder {
+        node_id: NodeId,
+        parent: Option<NodeId>,
+        index: usize,
+        name: String,
+    },
+    CreateLayer {
+        node_id: NodeId,
+        parent: Option<NodeId>,
+        index: usize,
+        layer: VectorLayer,
+    },
+    RenameNode {
+        node_id: NodeId,
+        old_name: String,
+        new_name: String,
+    },
+    SetNodeVisible {
+        node_id: NodeId,
+        old_visible: bool,
+        new_visible: bool,
+    },
+    SetLayerOpacity {
+        layer_id: LayerId,
+        old_opacity: f32,
+        new_opacity: f32,
+    },
+    SetLayerStyle {
+        layer_id: LayerId,
+        old_style: LayerStyle,
+        new_style: LayerStyle,
+    },
+    SetLayerSymbology {
+        layer_id: LayerId,
+        old: Symbology,
+        new: Symbology,
+    },
+    SetLayerLabeling {
+        layer_id: LayerId,
+        old: LabelConfig,
+        new: LabelConfig,
+    },
+    SetFeaturesStyle {
+        layer_id: LayerId,
+        feature_ids: Vec<FeatureId>,
+        old_styles: Vec<(FeatureId, Option<LayerStyle>)>,
+        new_style: Option<LayerStyle>,
+    },
+    SetFeaturesLabelOverride {
+        layer_id: LayerId,
+        feature_ids: Vec<FeatureId>,
+        old_overrides: Vec<(FeatureId, Option<FeatureLabelOverride>)>,
+        new_override: Option<FeatureLabelOverride>,
+    },
+    MoveNode {
+        node_id: NodeId,
+        old_parent: Option<NodeId>,
+        old_index: usize,
+        new_parent: Option<NodeId>,
+        new_index: usize,
+    },
+    DeleteNode {
+        snapshot: SubtreeSnapshot,
+    },
+    AddFeature {
+        layer_id: LayerId,
+        feature: Feature,
+    },
+    UpdateFeature {
+        layer_id: LayerId,
+        feature_id: FeatureId,
+        before: Box<Feature>,
+        after: Box<Feature>,
+    },
+    DeleteFeature {
+        layer_id: LayerId,
+        index: usize,
+        feature: Box<Feature>,
+    },
+    AddAttributeField {
+        layer_id: LayerId,
+        field_name: String,
+        default_value: AttrValue,
+        existing_features: Vec<FeatureId>,
+    },
+    RemoveAttributeField {
+        layer_id: LayerId,
+        field_name: String,
+        removed: Vec<(FeatureId, AttrValue)>,
+    },
+    ImportSubtree {
+        snapshot: SubtreeSnapshot,
+    },
+}
+
+impl WorkspaceCommand {
+    /// Cria comando para excluir uma feição preservando índice original e dados para Desfazer.
+    #[must_use]
+    pub fn delete_feature(
+        state: &WorkspaceState,
+        layer_id: LayerId,
+        feature_id: FeatureId,
+    ) -> Option<Self> {
+        let layer = state.layers.get(&layer_id)?;
+        let (index, feature) = layer
+            .features
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.id == feature_id)?;
+        Some(Self::DeleteFeature {
+            layer_id,
+            index,
+            feature: Box::new(feature.clone()),
+        })
+    }
+
+    /// Cria comando para adicionar campo de atributo às feições que ainda não o possuem.
+    #[must_use]
+    pub fn add_attribute_field(
+        state: &WorkspaceState,
+        layer_id: LayerId,
+        field_name: impl Into<String>,
+        default_value: AttrValue,
+    ) -> Option<Self> {
+        let field_name = field_name.into();
+        let layer = state.layers.get(&layer_id)?;
+        let existing_features = layer
+            .features
+            .iter()
+            .filter(|f| f.attributes.contains_key(&field_name))
+            .map(|f| f.id)
+            .collect();
+        Some(Self::AddAttributeField {
+            layer_id,
+            field_name,
+            default_value,
+            existing_features,
+        })
+    }
+
+    /// Cria comando para remover um campo de atributo preservando os valores antigos para Desfazer.
+    #[must_use]
+    pub fn remove_attribute_field(
+        state: &WorkspaceState,
+        layer_id: LayerId,
+        field_name: impl Into<String>,
+    ) -> Option<Self> {
+        let field_name = field_name.into();
+        let layer = state.layers.get(&layer_id)?;
+        let removed = layer
+            .features
+            .iter()
+            .filter_map(|f| {
+                f.attributes
+                    .get(&field_name)
+                    .cloned()
+                    .map(|val| (f.id, val))
+            })
+            .collect();
+        Some(Self::RemoveAttributeField {
+            layer_id,
+            field_name,
+            removed,
+        })
+    }
+
+    /// Cria comando para definir o estilo de múltiplas feições de uma vez.
+    #[must_use]
+    pub fn set_features_style(
+        state: &WorkspaceState,
+        layer_id: LayerId,
+        feature_ids: &[FeatureId],
+        new_style: Option<LayerStyle>,
+    ) -> Option<Self> {
+        let layer = state.layers.get(&layer_id)?;
+        let old_styles: Vec<(FeatureId, Option<LayerStyle>)> = feature_ids
+            .iter()
+            .filter_map(|fid| {
+                layer
+                    .features
+                    .iter()
+                    .find(|f| f.id == *fid)
+                    .map(|f| (*fid, f.style_override))
+            })
+            .collect();
+        if old_styles.is_empty() {
+            return None;
+        }
+        Some(Self::SetFeaturesStyle {
+            layer_id,
+            feature_ids: feature_ids.to_vec(),
+            old_styles,
+            new_style,
+        })
+    }
+
+    /// Cria comando para definir o `label_override` de múltiplas feições de uma vez.
+    #[must_use]
+    pub fn set_features_label_override(
+        state: &WorkspaceState,
+        layer_id: LayerId,
+        feature_ids: &[FeatureId],
+        new_override: &Option<FeatureLabelOverride>,
+    ) -> Option<Self> {
+        let layer = state.layers.get(&layer_id)?;
+        let old_overrides: Vec<(FeatureId, Option<FeatureLabelOverride>)> = feature_ids
+            .iter()
+            .filter_map(|fid| {
+                layer
+                    .features
+                    .iter()
+                    .find(|f| f.id == *fid)
+                    .map(|f| (*fid, f.label_override.clone()))
+            })
+            .collect();
+        if old_overrides.is_empty() {
+            return None;
+        }
+        Some(Self::SetFeaturesLabelOverride {
+            layer_id,
+            feature_ids: feature_ids.to_vec(),
+            old_overrides,
+            new_override: new_override.clone(),
+        })
+    }
+
+    /// Captura um instantâneo da subárvore iniciada em `node_id` antes de excluí-la.
+    #[must_use]
+    pub fn snapshot_subtree(state: &WorkspaceState, node_id: NodeId) -> Option<SubtreeSnapshot> {
+        let node = state.nodes.get(&node_id)?;
+        let parent = node.parent;
+        let siblings = state.children_of(parent);
+        let index = siblings.iter().position(|&id| id == node_id)?;
+
+        let mut nodes = Vec::new();
+        let mut layers = Vec::new();
+        collect_subtree(state, node_id, &mut nodes, &mut layers);
+
+        Some(SubtreeSnapshot {
+            root_id: node_id,
+            parent,
+            index,
+            nodes,
+            layers,
+        })
+    }
+
+    /// Aplica o comando sobre `state`. Retorna `false` se o movimento for inválido (ex.: ciclo).
+    #[allow(clippy::too_many_lines)]
+    pub fn apply(&self, state: &mut WorkspaceState) -> bool {
+        match self {
+            Self::CreateFolder {
+                node_id,
+                parent,
+                index,
+                name,
+            } => create_folder(state, *node_id, *parent, *index, name),
+            Self::CreateLayer {
+                node_id,
+                parent,
+                index,
+                layer,
+            } => create_layer(state, *node_id, *parent, *index, layer),
+            Self::RenameNode {
+                node_id, new_name, ..
+            } => set_node_name(state, *node_id, new_name),
+            Self::SetNodeVisible {
+                node_id,
+                new_visible,
+                ..
+            } => set_node_visible(state, *node_id, *new_visible),
+            Self::SetLayerOpacity {
+                layer_id,
+                new_opacity,
+                ..
+            } => set_layer_opacity(state, *layer_id, *new_opacity),
+            Self::SetLayerStyle {
+                layer_id,
+                new_style,
+                ..
+            } => set_layer_style(state, *layer_id, *new_style),
+            Self::SetLayerSymbology { layer_id, new, .. } => {
+                set_layer_symbology(state, *layer_id, new)
+            }
+            Self::SetLayerLabeling { layer_id, new, .. } => {
+                set_layer_labeling(state, *layer_id, new)
+            }
+            Self::SetFeaturesStyle {
+                layer_id,
+                feature_ids,
+                new_style,
+                ..
+            } => set_features_style(state, *layer_id, feature_ids, *new_style),
+            Self::SetFeaturesLabelOverride {
+                layer_id,
+                feature_ids,
+                new_override,
+                ..
+            } => set_features_label_override(state, *layer_id, feature_ids, new_override),
+            Self::MoveNode {
+                node_id,
+                old_parent,
+                new_parent,
+                new_index,
+                ..
+            } => move_node(state, *node_id, *old_parent, *new_parent, *new_index),
+            Self::DeleteNode { snapshot } => {
+                remove_child(state, snapshot.parent, snapshot.root_id);
+                for node in &snapshot.nodes {
+                    state.nodes.remove(&node.id);
+                }
+                for layer in &snapshot.layers {
+                    state.layers.remove(&layer.id);
+                }
+                true
+            }
+            Self::AddFeature { layer_id, feature } => {
+                if let Some(layer) = state.layers.get_mut(layer_id) {
+                    layer.features.push(feature.clone());
+                    layer.bump_revision();
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::UpdateFeature {
+                layer_id,
+                feature_id,
+                after,
+                ..
+            } => replace_feature(state, *layer_id, *feature_id, after),
+            Self::DeleteFeature {
+                layer_id, feature, ..
+            } => delete_feature_by_id(state, *layer_id, feature.id),
+            Self::AddAttributeField {
+                layer_id,
+                field_name,
+                default_value,
+                ..
+            } => add_attribute_to_layer(state, *layer_id, field_name, default_value),
+            Self::RemoveAttributeField {
+                layer_id,
+                field_name,
+                ..
+            } => remove_attribute_from_layer(state, *layer_id, field_name),
+            Self::ImportSubtree { snapshot } => {
+                restore_subtree(state, snapshot);
+                true
+            }
+        }
+    }
+
+    /// Reverte o comando sobre `state`.
+    #[allow(clippy::too_many_lines)]
+    pub fn revert(&self, state: &mut WorkspaceState) {
+        match self {
+            Self::CreateFolder {
+                node_id, parent, ..
+            } => {
+                remove_child(state, *parent, *node_id);
+                state.nodes.remove(node_id);
+            }
+            Self::CreateLayer {
+                node_id,
+                parent,
+                layer,
+                ..
+            } => {
+                remove_child(state, *parent, *node_id);
+                state.nodes.remove(node_id);
+                state.layers.remove(&layer.id);
+            }
+            Self::RenameNode {
+                node_id, old_name, ..
+            } => {
+                set_node_name(state, *node_id, old_name);
+            }
+            Self::SetNodeVisible {
+                node_id,
+                old_visible,
+                ..
+            } => {
+                set_node_visible(state, *node_id, *old_visible);
+            }
+            Self::SetLayerOpacity {
+                layer_id,
+                old_opacity,
+                ..
+            } => {
+                set_layer_opacity(state, *layer_id, *old_opacity);
+            }
+            Self::SetLayerStyle {
+                layer_id,
+                old_style,
+                ..
+            } => {
+                set_layer_style(state, *layer_id, *old_style);
+            }
+            Self::SetLayerSymbology { layer_id, old, .. } => {
+                set_layer_symbology(state, *layer_id, old);
+            }
+            Self::SetLayerLabeling { layer_id, old, .. } => {
+                set_layer_labeling(state, *layer_id, old);
+            }
+            Self::SetFeaturesStyle {
+                layer_id,
+                old_styles,
+                ..
+            } => {
+                if let Some(layer) = state.layers.get_mut(layer_id) {
+                    for (fid, old_style) in old_styles {
+                        if let Some(feat) = layer.features.iter_mut().find(|f| f.id == *fid) {
+                            feat.style_override = *old_style;
+                        }
+                    }
+                    layer.bump_revision();
+                }
+            }
+            Self::SetFeaturesLabelOverride {
+                layer_id,
+                old_overrides,
+                ..
+            } => {
+                if let Some(layer) = state.layers.get_mut(layer_id) {
+                    for (fid, old_override) in old_overrides {
+                        if let Some(feat) = layer.features.iter_mut().find(|f| f.id == *fid) {
+                            feat.label_override.clone_from(old_override);
+                        }
+                    }
+                    layer.bump_revision();
+                }
+            }
+            Self::MoveNode {
+                node_id,
+                old_parent,
+                old_index,
+                new_parent,
+                ..
+            } => {
+                move_node(state, *node_id, *new_parent, *old_parent, *old_index);
+            }
+            Self::DeleteNode { snapshot } => {
+                restore_subtree(state, snapshot);
+            }
+            Self::AddFeature { layer_id, feature } => {
+                delete_feature_by_id(state, *layer_id, feature.id);
+            }
+            Self::UpdateFeature {
+                layer_id,
+                feature_id,
+                before,
+                ..
+            } => {
+                replace_feature(state, *layer_id, *feature_id, before);
+            }
+            Self::DeleteFeature {
+                layer_id,
+                index,
+                feature,
+            } => {
+                insert_feature_at(state, *layer_id, *index, feature);
+            }
+            Self::AddAttributeField {
+                layer_id,
+                field_name,
+                existing_features,
+                ..
+            } => {
+                revert_added_attribute(state, *layer_id, field_name, existing_features);
+            }
+            Self::RemoveAttributeField {
+                layer_id,
+                field_name,
+                removed,
+            } => {
+                restore_removed_attribute(state, *layer_id, field_name, removed);
+            }
+            Self::ImportSubtree { snapshot } => {
+                remove_subtree(state, snapshot);
+            }
+        }
+    }
+}
+
+fn restore_subtree(state: &mut WorkspaceState, snapshot: &SubtreeSnapshot) {
+    for layer in &snapshot.layers {
+        state.layers.insert(layer.id, layer.clone());
+    }
+    for node in &snapshot.nodes {
+        state.nodes.insert(node.id, node.clone());
+    }
+    insert_child(state, snapshot.parent, snapshot.index, snapshot.root_id);
+}
+
+fn remove_subtree(state: &mut WorkspaceState, snapshot: &SubtreeSnapshot) {
+    remove_child(state, snapshot.parent, snapshot.root_id);
+    for node in &snapshot.nodes {
+        state.nodes.remove(&node.id);
+    }
+    for layer in &snapshot.layers {
+        state.layers.remove(&layer.id);
+    }
+}
+
+/// Pilha de histórico de comandos (Desfazer / Refazer) com sinalizador de alteração pendente.
+#[derive(Debug, Default)]
+pub struct CommandHistory {
+    undo_stack: Vec<WorkspaceCommand>,
+    redo_stack: Vec<WorkspaceCommand>,
+    dirty: bool,
+}
+
+impl CommandHistory {
+    /// Executa um comando e, se bem-sucedido, empilha no histórico de Desfazer.
+    pub fn execute(&mut self, cmd: WorkspaceCommand, state: &mut WorkspaceState) -> bool {
+        if cmd.apply(state) {
+            self.undo_stack.push(cmd);
+            self.redo_stack.clear();
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Desfaz o último comando executado.
+    pub fn undo(&mut self, state: &mut WorkspaceState) -> bool {
+        let Some(cmd) = self.undo_stack.pop() else {
+            return false;
+        };
+        cmd.revert(state);
+        self.redo_stack.push(cmd);
+        self.dirty = true;
+        true
+    }
+
+    /// Refaz o último comando desfeito.
+    pub fn redo(&mut self, state: &mut WorkspaceState) -> bool {
+        let Some(cmd) = self.redo_stack.pop() else {
+            return false;
+        };
+        cmd.apply(state);
+        self.undo_stack.push(cmd);
+        self.dirty = true;
+        true
+    }
+
+    /// Marca explicitamente que o estado mudou fora do histórico (ex.: alternância de expansão).
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Consome e retorna `true` se há alterações ainda não salvas no banco.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+}
+
+fn collect_subtree(
+    state: &WorkspaceState,
+    node_id: NodeId,
+    nodes: &mut Vec<TreeNode>,
+    layers: &mut Vec<VectorLayer>,
+) {
+    let Some(node) = state.nodes.get(&node_id) else {
+        return;
+    };
+    nodes.push(node.clone());
+    match &node.kind {
+        TreeNodeKind::Folder(folder) => {
+            for &child_id in &folder.children {
+                collect_subtree(state, child_id, nodes, layers);
+            }
+        }
+        TreeNodeKind::Layer(layer_id) => {
+            if let Some(layer) = state.layers.get(layer_id) {
+                layers.push(layer.clone());
+            }
+        }
+    }
+}
+
+fn insert_child(state: &mut WorkspaceState, parent: Option<NodeId>, index: usize, child: NodeId) {
+    let list = match parent {
+        None => &mut state.root_children,
+        Some(pid) => match state.nodes.get_mut(&pid) {
+            Some(TreeNode {
+                kind: TreeNodeKind::Folder(folder),
+                ..
+            }) => &mut folder.children,
+            _ => return,
+        },
+    };
+    let pos = index.min(list.len());
+    list.insert(pos, child);
+}
+
+fn remove_child(state: &mut WorkspaceState, parent: Option<NodeId>, child: NodeId) {
+    let list = match parent {
+        None => &mut state.root_children,
+        Some(pid) => match state.nodes.get_mut(&pid) {
+            Some(TreeNode {
+                kind: TreeNodeKind::Folder(folder),
+                ..
+            }) => &mut folder.children,
+            _ => return,
+        },
+    };
+    list.retain(|&id| id != child);
+}
+
+fn move_node(
+    state: &mut WorkspaceState,
+    node_id: NodeId,
+    old_parent: Option<NodeId>,
+    new_parent: Option<NodeId>,
+    new_index: usize,
+) -> bool {
+    if let Some(target_folder) = new_parent {
+        if state.is_descendant(target_folder, node_id) {
+            return false;
+        }
+        let is_folder = matches!(
+            state.nodes.get(&target_folder),
+            Some(TreeNode {
+                kind: TreeNodeKind::Folder(_),
+                ..
+            })
+        );
+        if !is_folder {
+            return false;
+        }
+    }
+
+    remove_child(state, old_parent, node_id);
+    if let Some(node) = state.nodes.get_mut(&node_id) {
+        node.parent = new_parent;
+    } else {
+        return false;
+    }
+    insert_child(state, new_parent, new_index, node_id);
+    true
+}
+
+fn create_folder(
+    state: &mut WorkspaceState,
+    node_id: NodeId,
+    parent: Option<NodeId>,
+    index: usize,
+    name: &str,
+) -> bool {
+    let node = TreeNode {
+        id: node_id,
+        parent,
+        kind: TreeNodeKind::Folder(Folder {
+            id: node_id,
+            name: name.to_owned(),
+            visible: true,
+            expanded: true,
+            children: Vec::new(),
+        }),
+    };
+    state.nodes.insert(node_id, node);
+    insert_child(state, parent, index, node_id);
+    true
+}
+
+fn create_layer(
+    state: &mut WorkspaceState,
+    node_id: NodeId,
+    parent: Option<NodeId>,
+    index: usize,
+    layer: &VectorLayer,
+) -> bool {
+    let layer_id = layer.id;
+    state.layers.insert(layer_id, layer.clone());
+    state.nodes.insert(
+        node_id,
+        TreeNode {
+            id: node_id,
+            parent,
+            kind: TreeNodeKind::Layer(layer_id),
+        },
+    );
+    insert_child(state, parent, index, node_id);
+    true
+}
+
+fn set_layer_opacity(state: &mut WorkspaceState, layer_id: LayerId, opacity: f32) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    layer.opacity = opacity.clamp(0.0, 1.0);
+    true
+}
+
+fn set_layer_style(state: &mut WorkspaceState, layer_id: LayerId, style: LayerStyle) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    layer.style = style;
+    layer.bump_revision();
+    true
+}
+
+fn set_layer_symbology(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    symbology: &Symbology,
+) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    layer.symbology = symbology.clone();
+    layer.bump_revision();
+    true
+}
+
+fn set_layer_labeling(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    labeling: &LabelConfig,
+) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    layer.labeling = labeling.clone();
+    layer.bump_revision();
+    true
+}
+
+fn set_features_style(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    feature_ids: &[FeatureId],
+    new_style: Option<LayerStyle>,
+) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    for fid in feature_ids {
+        if let Some(feat) = layer.features.iter_mut().find(|f| f.id == *fid) {
+            feat.style_override = new_style;
+        }
+    }
+    layer.bump_revision();
+    true
+}
+
+#[allow(clippy::ref_option)]
+fn set_features_label_override(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    feature_ids: &[FeatureId],
+    new_override: &Option<FeatureLabelOverride>,
+) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    for fid in feature_ids {
+        if let Some(feat) = layer.features.iter_mut().find(|f| f.id == *fid) {
+            feat.label_override.clone_from(new_override);
+        }
+    }
+    layer.bump_revision();
+    true
+}
+
+fn set_node_name(state: &mut WorkspaceState, node_id: NodeId, name: &str) -> bool {
+    let Some(node) = state.nodes.get_mut(&node_id) else {
+        return false;
+    };
+    match &mut node.kind {
+        TreeNodeKind::Folder(folder) => {
+            name.clone_into(&mut folder.name);
+            true
+        }
+        TreeNodeKind::Layer(layer_id) => {
+            if let Some(layer) = state.layers.get_mut(layer_id) {
+                name.clone_into(&mut layer.name);
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn set_node_visible(state: &mut WorkspaceState, node_id: NodeId, visible: bool) -> bool {
+    let Some(node) = state.nodes.get_mut(&node_id) else {
+        return false;
+    };
+    match &mut node.kind {
+        TreeNodeKind::Folder(folder) => {
+            folder.visible = visible;
+            true
+        }
+        TreeNodeKind::Layer(layer_id) => {
+            if let Some(layer) = state.layers.get_mut(layer_id) {
+                layer.visible = visible;
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn replace_feature(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    feature_id: FeatureId,
+    replacement: &Feature,
+) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    let Some(slot) = layer.features.iter_mut().find(|f| f.id == feature_id) else {
+        return false;
+    };
+    *slot = replacement.clone();
+    layer.bump_revision();
+    true
+}
+
+fn delete_feature_by_id(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    feature_id: FeatureId,
+) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    let before_len = layer.features.len();
+    layer.features.retain(|f| f.id != feature_id);
+    if layer.features.len() == before_len {
+        return false;
+    }
+    layer.bump_revision();
+    true
+}
+
+fn insert_feature_at(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    index: usize,
+    feature: &Feature,
+) {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return;
+    };
+    if layer.features.iter().any(|f| f.id == feature.id) {
+        return;
+    }
+    let pos = index.min(layer.features.len());
+    layer.features.insert(pos, feature.clone());
+    layer.bump_revision();
+}
+
+fn add_attribute_to_layer(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    field_name: &str,
+    default_value: &AttrValue,
+) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    for feat in &mut layer.features {
+        feat.attributes
+            .entry(field_name.to_owned())
+            .or_insert_with(|| default_value.clone());
+    }
+    layer.bump_revision();
+    true
+}
+
+fn revert_added_attribute(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    field_name: &str,
+    existing_features: &[FeatureId],
+) {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return;
+    };
+    for feat in &mut layer.features {
+        if !existing_features.contains(&feat.id) {
+            feat.attributes.remove(field_name);
+        }
+    }
+    layer.bump_revision();
+}
+
+fn remove_attribute_from_layer(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    field_name: &str,
+) -> bool {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return false;
+    };
+    for feat in &mut layer.features {
+        feat.attributes.remove(field_name);
+    }
+    layer.bump_revision();
+    true
+}
+
+fn restore_removed_attribute(
+    state: &mut WorkspaceState,
+    layer_id: LayerId,
+    field_name: &str,
+    removed: &[(FeatureId, AttrValue)],
+) {
+    let Some(layer) = state.layers.get_mut(&layer_id) else {
+        return;
+    };
+    for (fid, val) in removed {
+        if let Some(feat) = layer.features.iter_mut().find(|f| f.id == *fid) {
+            feat.attributes.insert(field_name.to_owned(), val.clone());
+        }
+    }
+    layer.bump_revision();
+}

@@ -1,0 +1,1380 @@
+//! Painel "Meus Lugares": árvore de pastas/camadas, arrastar/soltar, estilos e seleção.
+
+use crate::settings::AlqueireKind;
+use crate::strings;
+use crate::theme::Palette;
+use egui::{Color32, CornerRadius, Frame, Key, Margin, RichText, Stroke, TextEdit};
+use egui_phosphor::regular as icons;
+use rm_core::{
+    ColorRgba, CommandHistory, Feature, FeatureId, FeatureLabelOverride, GeometryKind, LayerId,
+    NodeId, TreeNodeKind, VectorLayer, WorkspaceCommand, WorkspaceState,
+};
+use rm_geom::{format_area_pt, format_distance_pt, geodesic_geometry_metrics};
+
+/// Ação solicitada pelo painel de lugares para o viewport/app executar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacesAction {
+    None,
+    ZoomToLayer(LayerId),
+    OpenImportDialog,
+    OpenAttributeTable(LayerId),
+    ExportNode(NodeId),
+    OpenBalloon {
+        layer_id: LayerId,
+        feature_id: FeatureId,
+    },
+    StartVertexEdit {
+        layer_id: LayerId,
+        feature_id: FeatureId,
+    },
+    OpenElevationProfile {
+        layer_id: LayerId,
+        feature_id: FeatureId,
+    },
+    OpenStylePanel {
+        layer_id: LayerId,
+    },
+}
+
+/// Estado de interação do painel "Meus Lugares".
+#[derive(Debug, Default)]
+pub struct PlacesPanelState {
+    pub selected_node: Option<NodeId>,
+    pub renaming_node: Option<NodeId>,
+    pub rename_buffer: String,
+    pub selected_features: Vec<(LayerId, FeatureId)>,
+    pub pending_delete: Option<NodeId>,
+    feat_prop_target: Option<(LayerId, FeatureId)>,
+    feat_name_buf: String,
+    feat_desc_buf: String,
+    opacity_drag_start: Option<(LayerId, f32)>,
+}
+
+/// Renderiza toda a aba "Lugares".
+#[allow(clippy::collapsible_if, clippy::too_many_lines)]
+pub fn show_places_tab(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    alqueire: AlqueireKind,
+) -> PlacesAction {
+    let mut action = draw_top_actions(ui, state, workspace, history);
+
+    // Atalho F2 para renomear o nó selecionado.
+    if state.selected_node.is_some()
+        && state.renaming_node.is_none()
+        && ui.input(|i| i.key_pressed(Key::F2))
+    {
+        state.renaming_node = state.selected_node;
+        if let Some(node_id) = state.selected_node {
+            if let Some(node) = workspace.nodes.get(&node_id) {
+                state.rename_buffer = match &node.kind {
+                    TreeNodeKind::Folder(folder) => folder.name.clone(),
+                    TreeNodeKind::Layer(lid) => {
+                        workspace.layers.get(lid).map_or_default(|l| l.name.clone())
+                    }
+                };
+            }
+        }
+    }
+
+    ui.add_space(6.0);
+
+    // Diálogo de confirmação de exclusão (mostrado quando pendente).
+    #[allow(clippy::collapsible_if)]
+    if let Some(node_id) = state.pending_delete.take() {
+        if let Some(node) = workspace.nodes.get(&node_id) {
+            let has_children =
+                matches!(&node.kind, TreeNodeKind::Folder(folder) if !folder.children.is_empty());
+            let layer_name = node.kind.as_layer().map_or_default(|lid| {
+                workspace
+                    .layers
+                    .get(&lid)
+                    .map_or_default(|l| l.name.clone())
+            });
+
+            let confirm_msg = if has_children {
+                strings::PLACES_CONFIRM_DELETE_FOLDER.to_owned()
+            } else if !layer_name.is_empty() {
+                format!("{} '{}'", strings::PLACES_CONFIRM_DELETE_LAYER, layer_name)
+            } else {
+                strings::PLACES_CONFIRM_DELETE_FOLDER.to_owned()
+            };
+
+            let mut confirm_delete = false;
+            egui::Window::new(strings::PLACES_CONFIRM_DELETE_TITLE)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(340.0)
+                .show(ui.ctx(), |ui| {
+                    ui.label(RichText::new(&confirm_msg).small());
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(strings::PLACES_CONFIRM_CANCEL_BTN).clicked() {
+                                confirm_delete = false;
+                            }
+                            if ui.button(strings::PLACES_CONFIRM_DELETE_BTN).clicked() {
+                                confirm_delete = true;
+                            }
+                        });
+                    });
+                });
+
+            if confirm_delete {
+                if let Some(snapshot) = WorkspaceCommand::snapshot_subtree(workspace, node_id) {
+                    history.execute(WorkspaceCommand::DeleteNode { snapshot }, workspace);
+                    if state.selected_node == Some(node_id) {
+                        state.selected_node = None;
+                    }
+                    // Limpa seleções de feições que pertençam a camadas excluídas.
+                    state.selected_features.retain(|(lid, fid)| {
+                        workspace
+                            .layers
+                            .get(lid)
+                            .is_some_and(|l| l.features.iter().any(|f| f.id != *fid))
+                    });
+                }
+            }
+        }
+    }
+
+    // Cabeçalho "Meus Lugares" como zona de soltura para mover nós para a raiz.
+    let (_, dropped_to_root) = ui.dnd_drop_zone::<NodeId, _>(Frame::NONE, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{} {}", icons::FOLDER_OPEN, strings::MY_PLACES)).strong(),
+            );
+        });
+    });
+    if let Some(dragged_id) = dropped_to_root {
+        try_move_node(*dragged_id, None, 0, workspace, history);
+    }
+
+    ui.add_space(4.0);
+
+    if workspace.root_children.is_empty() {
+        Frame::new()
+            .fill(palette.faint)
+            .stroke(Stroke::new(1.0, palette.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(strings::MY_PLACES_EMPTY)
+                        .small()
+                        .color(palette.muted),
+                );
+            });
+    } else {
+        let roots = workspace.root_children.clone();
+        for node_id in roots {
+            draw_tree_node(
+                ui,
+                palette,
+                state,
+                workspace,
+                history,
+                node_id,
+                0,
+                &mut action,
+            );
+        }
+    }
+
+    ui.add_space(8.0);
+    draw_selected_node_controls(ui, palette, state, workspace, history, &mut action);
+
+    if !state.selected_features.is_empty() {
+        ui.add_space(8.0);
+        draw_selected_feature_card(
+            ui,
+            palette,
+            state,
+            workspace,
+            history,
+            alqueire,
+            state.selected_features[0].0,
+            state.selected_features[0].1,
+            &mut action,
+        );
+    }
+
+    action
+}
+
+fn draw_top_actions(
+    ui: &mut egui::Ui,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+) -> PlacesAction {
+    let mut action = PlacesAction::None;
+    let target_parent = target_folder_for_new_item(state.selected_node, workspace);
+    let insert_idx = workspace.children_of(target_parent).len();
+
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button(format!(
+                "{} {}",
+                icons::FOLDER_SIMPLE_PLUS,
+                strings::PLACES_ADD_FOLDER
+            ))
+            .clicked()
+        {
+            let node_id = NodeId::new();
+            let name = strings::PLACES_DEFAULT_FOLDER.to_owned();
+            if history.execute(
+                WorkspaceCommand::CreateFolder {
+                    node_id,
+                    parent: target_parent,
+                    index: insert_idx,
+                    name: name.clone(),
+                },
+                workspace,
+            ) {
+                state.selected_node = Some(node_id);
+                state.renaming_node = Some(node_id);
+                state.rename_buffer = name;
+            }
+        }
+
+        if ui
+            .button(format!(
+                "{} {}",
+                icons::PLUS_CIRCLE,
+                strings::PLACES_ADD_LAYER
+            ))
+            .clicked()
+        {
+            let node_id = NodeId::new();
+            let style = rm_core::LayerStyle::preset_for_index(workspace.layers.len());
+            let layer = VectorLayer::new_empty(strings::PLACES_DEFAULT_LAYER, style);
+            let name = layer.name.clone();
+            if history.execute(
+                WorkspaceCommand::CreateLayer {
+                    node_id,
+                    parent: target_parent,
+                    index: insert_idx,
+                    layer,
+                },
+                workspace,
+            ) {
+                state.selected_node = Some(node_id);
+                state.renaming_node = Some(node_id);
+                state.rename_buffer = name;
+            }
+        }
+
+        if ui
+            .button(format!(
+                "{} {}",
+                icons::MAP_TRIFOLD,
+                strings::PLACES_ADD_SAMPLE
+            ))
+            .clicked()
+        {
+            let node_id = NodeId::new();
+            let layer = WorkspaceState::create_sample_layer(
+                strings::PLACES_SAMPLE_LAYER,
+                workspace.layers.len(),
+            );
+            let layer_id = layer.id;
+            if history.execute(
+                WorkspaceCommand::CreateLayer {
+                    node_id,
+                    parent: target_parent,
+                    index: insert_idx,
+                    layer,
+                },
+                workspace,
+            ) {
+                state.selected_node = Some(node_id);
+                action = PlacesAction::ZoomToLayer(layer_id);
+            }
+        }
+
+        if ui
+            .button(format!(
+                "{} {}",
+                icons::UPLOAD_SIMPLE,
+                strings::PLACES_IMPORT
+            ))
+            .on_hover_text(strings::TOOL_IMPORT)
+            .clicked()
+        {
+            action = PlacesAction::OpenImportDialog;
+        }
+    });
+
+    action
+}
+
+struct NodeDisplayMeta {
+    parent: Option<NodeId>,
+    is_folder: bool,
+    expanded: bool,
+    children: Vec<NodeId>,
+    layer_id: Option<LayerId>,
+    label_text: String,
+    feat_count: usize,
+    geom_icon: &'static str,
+}
+
+fn node_display_meta(workspace: &WorkspaceState, node_id: NodeId) -> Option<NodeDisplayMeta> {
+    let node = workspace.nodes.get(&node_id)?;
+    match &node.kind {
+        TreeNodeKind::Folder(folder) => Some(NodeDisplayMeta {
+            parent: node.parent,
+            is_folder: true,
+            expanded: folder.expanded,
+            children: folder.children.clone(),
+            layer_id: None,
+            label_text: folder.name.clone(),
+            feat_count: 0,
+            geom_icon: if folder.expanded {
+                icons::FOLDER_OPEN
+            } else {
+                icons::FOLDER
+            },
+        }),
+        TreeNodeKind::Layer(lid) => {
+            let layer = workspace.layers.get(lid)?;
+            let geom_icon = match layer.geometry_kind() {
+                GeometryKind::Point => icons::MAP_PIN,
+                GeometryKind::Line => icons::LINE_SEGMENTS,
+                GeometryKind::Polygon | GeometryKind::Mixed => icons::POLYGON,
+            };
+            Some(NodeDisplayMeta {
+                parent: node.parent,
+                is_folder: false,
+                expanded: false,
+                children: Vec::new(),
+                layer_id: Some(*lid),
+                label_text: layer.name.clone(),
+                feat_count: layer.features.len(),
+                geom_icon,
+            })
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tree_node(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    node_id: NodeId,
+    depth: usize,
+    action: &mut PlacesAction,
+) {
+    let Some(meta) = node_display_meta(workspace, node_id) else {
+        return;
+    };
+    let mut visible = workspace.node_visible(node_id);
+    let selected = state.selected_node == Some(node_id);
+
+    let row_frame = if selected {
+        Frame::new()
+            .fill(palette.accent.gamma_multiply(0.16))
+            .corner_radius(CornerRadius::same(5))
+            .inner_margin(Margin::symmetric(4, 2))
+    } else {
+        Frame::new().inner_margin(Margin::symmetric(4, 2))
+    };
+
+    let (_, dropped) = ui.dnd_drop_zone::<NodeId, _>(row_frame, |ui| {
+        ui.horizontal(|ui| {
+            #[allow(clippy::cast_precision_loss)]
+            let indent = (depth as f32) * 14.0;
+            if indent > 0.0 {
+                ui.add_space(indent);
+            }
+
+            ui.dnd_drag_source(ui.make_persistent_id(("rm_dnd", node_id)), node_id, |ui| {
+                ui.label(
+                    RichText::new(icons::DOTS_SIX_VERTICAL)
+                        .small()
+                        .color(palette.muted),
+                );
+            });
+
+            if meta.is_folder {
+                let caret = if meta.expanded {
+                    icons::CARET_DOWN
+                } else {
+                    icons::CARET_RIGHT
+                };
+                if ui.add(egui::Button::new(caret).frame(false)).clicked()
+                    && let Some(rm_core::TreeNode {
+                        kind: TreeNodeKind::Folder(f),
+                        ..
+                    }) = workspace.nodes.get_mut(&node_id)
+                {
+                    f.expanded = !f.expanded;
+                    history.mark_dirty();
+                }
+            }
+
+            if ui.checkbox(&mut visible, "").changed() {
+                let old_visible = !visible;
+                history.execute(
+                    WorkspaceCommand::SetNodeVisible {
+                        node_id,
+                        old_visible,
+                        new_visible: visible,
+                    },
+                    workspace,
+                );
+            }
+
+            draw_node_label_or_rename(
+                ui,
+                state,
+                workspace,
+                history,
+                node_id,
+                meta.is_folder,
+                meta.geom_icon,
+                &meta.label_text,
+                meta.feat_count,
+                meta.layer_id,
+                selected,
+                action,
+            );
+        });
+    });
+
+    if let Some(dragged_id) = dropped
+        && *dragged_id != node_id
+    {
+        if meta.is_folder {
+            try_move_node(*dragged_id, Some(node_id), 0, workspace, history);
+        } else {
+            let target_idx = workspace
+                .children_of(meta.parent)
+                .iter()
+                .position(|&id| id == node_id)
+                .unwrap_or(0);
+            try_move_node(*dragged_id, meta.parent, target_idx, workspace, history);
+        }
+    }
+
+    if meta.is_folder && meta.expanded {
+        for child_id in meta.children {
+            draw_tree_node(
+                ui,
+                palette,
+                state,
+                workspace,
+                history,
+                child_id,
+                depth + 1,
+                action,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_node_label_or_rename(
+    ui: &mut egui::Ui,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    node_id: NodeId,
+    is_folder: bool,
+    geom_icon: &str,
+    label_text: &str,
+    feat_count: usize,
+    layer_id: Option<LayerId>,
+    selected: bool,
+    action: &mut PlacesAction,
+) {
+    if state.renaming_node == Some(node_id) {
+        let edit = ui.add(TextEdit::singleline(&mut state.rename_buffer).desired_width(140.0));
+        edit.request_focus();
+        let commit = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let cancel = ui.input(|i| i.key_pressed(Key::Escape));
+        if commit {
+            let new_name = state.rename_buffer.trim().to_owned();
+            if !new_name.is_empty() && new_name != label_text {
+                history.execute(
+                    WorkspaceCommand::RenameNode {
+                        node_id,
+                        old_name: label_text.to_owned(),
+                        new_name,
+                    },
+                    workspace,
+                );
+            }
+            state.renaming_node = None;
+        } else if cancel || edit.lost_focus() {
+            state.renaming_node = None;
+        }
+    } else {
+        let text = if is_folder {
+            format!("{geom_icon} {label_text}")
+        } else {
+            format!("{geom_icon} {label_text} ({feat_count})")
+        };
+        let resp = ui.selectable_label(selected, RichText::new(text).small());
+        if resp.clicked() {
+            state.selected_node = Some(node_id);
+        }
+        if resp.double_clicked() {
+            if let Some(lid) = layer_id {
+                *action = PlacesAction::ZoomToLayer(lid);
+            } else if is_folder {
+                // Duplo-clique em pasta inicia renomeação.
+                state.renaming_node = Some(node_id);
+                label_text.clone_into(&mut state.rename_buffer);
+            }
+        }
+        resp.context_menu(|ui| {
+            draw_node_context_menu(
+                ui, state, workspace, history, node_id, label_text, layer_id, action,
+            );
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_node_context_menu(
+    ui: &mut egui::Ui,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    node_id: NodeId,
+    label_text: &str,
+    layer_id: Option<LayerId>,
+    action: &mut PlacesAction,
+) {
+    if let Some(lid) = layer_id
+        && ui.button(strings::PLACES_ZOOM_TO).clicked()
+    {
+        *action = PlacesAction::ZoomToLayer(lid);
+        ui.close();
+    }
+    if let Some(lid) = layer_id
+        && ui.button(strings::PLACES_OPEN_TABLE).clicked()
+    {
+        *action = PlacesAction::OpenAttributeTable(lid);
+        ui.close();
+    }
+    if let Some(lid) = layer_id
+        && ui.button(strings::STYLE_PANEL_OPEN_CONTEXT).clicked()
+    {
+        *action = PlacesAction::OpenStylePanel { layer_id: lid };
+        ui.close();
+    }
+    if ui.button(strings::PLACES_RENAME).clicked() {
+        state.renaming_node = Some(node_id);
+        label_text.clone_into(&mut state.rename_buffer);
+        ui.close();
+    }
+    if ui.button(strings::PLACES_EXPORT).clicked() {
+        *action = PlacesAction::ExportNode(node_id);
+        ui.close();
+    }
+    if ui.button(strings::PLACES_MOVE_UP).clicked() {
+        shift_node(node_id, -1, workspace, history);
+        ui.close();
+    }
+    if ui.button(strings::PLACES_MOVE_DOWN).clicked() {
+        shift_node(node_id, 1, workspace, history);
+        ui.close();
+    }
+    ui.separator();
+    if ui.button(strings::PLACES_DELETE).clicked() {
+        delete_node(node_id, state, workspace, history);
+        ui.close();
+    }
+}
+
+fn draw_selected_node_controls(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    action: &mut PlacesAction,
+) {
+    let Some(node_id) = state.selected_node else {
+        return;
+    };
+    let Some(node) = workspace.nodes.get(&node_id).cloned() else {
+        state.selected_node = None;
+        return;
+    };
+    let label_text = workspace.node_name(node_id).unwrap_or_default().to_owned();
+
+    ui.horizontal(|ui| {
+        if ui
+            .button(icons::PENCIL_SIMPLE)
+            .on_hover_text(strings::PLACES_RENAME)
+            .clicked()
+        {
+            state.renaming_node = Some(node_id);
+            state.rename_buffer = label_text;
+        }
+        if ui
+            .button(icons::ARROW_UP)
+            .on_hover_text(strings::PLACES_MOVE_UP)
+            .clicked()
+        {
+            shift_node(node_id, -1, workspace, history);
+        }
+        if ui
+            .button(icons::ARROW_DOWN)
+            .on_hover_text(strings::PLACES_MOVE_DOWN)
+            .clicked()
+        {
+            shift_node(node_id, 1, workspace, history);
+        }
+        if let TreeNodeKind::Layer(lid) = node.kind {
+            if ui
+                .button(icons::CROSSHAIR)
+                .on_hover_text(strings::PLACES_ZOOM_TO)
+                .clicked()
+            {
+                *action = PlacesAction::ZoomToLayer(lid);
+            }
+            if ui
+                .button(icons::TABLE)
+                .on_hover_text(strings::PLACES_OPEN_TABLE)
+                .clicked()
+            {
+                *action = PlacesAction::OpenAttributeTable(lid);
+            }
+        }
+        if ui
+            .button(icons::EXPORT)
+            .on_hover_text(strings::PLACES_EXPORT)
+            .clicked()
+        {
+            *action = PlacesAction::ExportNode(node_id);
+        }
+        #[allow(clippy::collapsible_if)]
+        if let TreeNodeKind::Layer(lid) = node.kind {
+            if ui
+                .button(icons::PALETTE)
+                .on_hover_text(strings::STYLE_PANEL_OPEN_HEADER)
+                .clicked()
+            {
+                *action = PlacesAction::OpenStylePanel { layer_id: lid };
+            }
+        }
+        if ui
+            .button(icons::TRASH)
+            .on_hover_text(strings::PLACES_DELETE)
+            .clicked()
+        {
+            delete_node(node_id, state, workspace, history);
+        }
+    });
+
+    if let TreeNodeKind::Layer(layer_id) = node.kind
+        && workspace.layers.contains_key(&layer_id)
+    {
+        ui.add_space(6.0);
+        draw_layer_style_card(ui, palette, state, workspace, history, layer_id);
+        crate::symbology_ui::draw_layer_symbology_and_labels(
+            ui, palette, workspace, history, layer_id,
+        );
+    }
+}
+
+fn draw_layer_style_card(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    layer_id: LayerId,
+) {
+    let Some(layer) = workspace.layers.get(&layer_id).cloned() else {
+        return;
+    };
+
+    Frame::new()
+        .fill(palette.faint)
+        .stroke(Stroke::new(1.0, palette.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.label(RichText::new(strings::PLACES_STYLE).small().strong());
+            ui.add_space(4.0);
+
+            let mut opacity = layer.opacity;
+            let slider = ui.horizontal(|ui| {
+                ui.label(RichText::new(strings::LAYERS_OPACITY).small());
+                ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).show_value(false))
+            });
+            let resp = slider.inner;
+            if resp.drag_started() {
+                state.opacity_drag_start = Some((layer_id, layer.opacity));
+            }
+            if resp.changed()
+                && let Some(l) = workspace.layers.get_mut(&layer_id)
+            {
+                l.opacity = opacity;
+            }
+            if resp.drag_stopped() {
+                let old = state
+                    .opacity_drag_start
+                    .take()
+                    .filter(|(id, _)| *id == layer_id)
+                    .map_or(layer.opacity, |(_, v)| v);
+                if (old - opacity).abs() > 1e-4 {
+                    history.execute(
+                        WorkspaceCommand::SetLayerOpacity {
+                            layer_id,
+                            old_opacity: old,
+                            new_opacity: opacity,
+                        },
+                        workspace,
+                    );
+                }
+            }
+
+            ui.add_space(4.0);
+            let mut new_style = layer.style;
+            let mut style_changed = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(strings::PLACES_STROKE).small());
+                style_changed |= edit_rgba_color(ui, &mut new_style.stroke_color);
+                ui.label(RichText::new(strings::PLACES_FILL).small());
+                style_changed |= edit_rgba_color(ui, &mut new_style.fill_color);
+                ui.label(RichText::new(strings::PLACES_POINT).small());
+                style_changed |= edit_rgba_color(ui, &mut new_style.point_color);
+            });
+            if style_changed {
+                history.execute(
+                    WorkspaceCommand::SetLayerStyle {
+                        layer_id,
+                        old_style: layer.style,
+                        new_style,
+                    },
+                    workspace,
+                );
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_selected_feature_card(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    alqueire: AlqueireKind,
+    layer_id: LayerId,
+    feature_id: FeatureId,
+    action: &mut PlacesAction,
+) {
+    let selected_count = state.selected_features.len();
+    let multi = selected_count > 1;
+
+    if multi {
+        draw_multi_selection_card(ui, palette, state, workspace, history, alqueire, action);
+        return;
+    }
+
+    let Some(layer_name) = workspace.layers.get(&layer_id).map(|l| l.name.clone()) else {
+        state
+            .selected_features
+            .retain(|&(lid, fid)| lid != layer_id || fid != feature_id);
+        return;
+    };
+    let Some(layer_style) = workspace.layers.get(&layer_id).map(|l| l.style) else {
+        return;
+    };
+    let Some(orig_feat) = workspace
+        .layers
+        .get(&layer_id)
+        .and_then(|l| l.features.iter().find(|f| f.id == feature_id))
+        .cloned()
+    else {
+        state
+            .selected_features
+            .retain(|&(lid, fid)| lid != layer_id || fid != feature_id);
+        return;
+    };
+
+    if state.feat_prop_target != Some((layer_id, feature_id)) {
+        state.feat_prop_target = Some((layer_id, feature_id));
+        state.feat_name_buf.clone_from(&orig_feat.name);
+        state.feat_desc_buf.clone_from(&orig_feat.description);
+    }
+
+    Frame::new()
+        .fill(palette.faint)
+        .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(strings::PLACES_SELECTED_FEATURE)
+                        .small()
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(strings::PLACES_CLEAR_SELECTION).clicked() {
+                        state.selected_features.clear();
+                    }
+                });
+            });
+            ui.label(
+                RichText::new(format!("{}: {}", strings::PLACES_LAYER_LABEL, layer_name))
+                    .small()
+                    .color(palette.muted),
+            );
+            ui.add_space(4.0);
+
+            draw_feature_text_editor(ui, state, workspace, history, layer_id, &orig_feat);
+            draw_feature_metrics(ui, palette, &orig_feat, alqueire);
+            draw_feature_style_editor(ui, workspace, history, layer_id, layer_style, &orig_feat);
+
+            ui.add_space(4.0);
+            draw_feature_action_buttons(
+                ui, state, workspace, history, layer_id, feature_id, &orig_feat, action,
+            );
+        });
+}
+
+#[allow(clippy::too_many_lines, clippy::collapsible_if)]
+fn draw_multi_selection_card(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    _alqueire: AlqueireKind,
+    _action: &mut PlacesAction,
+) {
+    let count = state.selected_features.len();
+    let mut layer_ids: Vec<LayerId> = Vec::new();
+    for (lid, _) in &state.selected_features {
+        if !layer_ids.contains(lid) {
+            layer_ids.push(*lid);
+        }
+    }
+
+    Frame::new()
+        .fill(palette.faint)
+        .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(strings::PLACES_SELECTED_FEATURE)
+                        .small()
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(strings::PLACES_CLEAR_SELECTION).clicked() {
+                        state.selected_features.clear();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("{}: {}", strings::FEAT_STYLE_SELECTED_COUNT, count))
+                    .small()
+                    .color(palette.muted),
+            );
+            ui.add_space(8.0);
+
+            ui.label(RichText::new("Estilo em lote").small().strong());
+            ui.add_space(4.0);
+
+            let mut apply_to_selected = false;
+            let mut apply_to_layer = false;
+            ui.horizontal(|ui| {
+                if ui.button(strings::FEAT_STYLE_SELECTED_STYLE).clicked() {
+                    apply_to_selected = true;
+                }
+                if ui.button(strings::FEAT_STYLE_LAYER_STYLE).clicked() {
+                    apply_to_layer = true;
+                }
+            });
+
+            // Se houver apenas uma camada na seleção, permite editar o estilo dela diretamente.
+            if layer_ids.len() == 1 {
+                if let Some(lid) = layer_ids.first() {
+                    if let Some(layer) = workspace.layers.get(lid) {
+                        let style = layer.style;
+                        if let Some(feat) = layer.features.first().cloned() {
+                            draw_feature_style_editor(ui, workspace, history, *lid, style, &feat);
+                        }
+                    }
+                }
+            }
+
+            if apply_to_selected {
+                // Abre diálogo rápido de estilo para aplicar a todas as selecionadas.
+                // Por enquanto, aplica o estilo da primeira feição selecionada às demais.
+                if let Some((first_lid, first_fid)) = state.selected_features.first().copied() {
+                    if let Some(layer) = workspace.layers.get(&first_lid) {
+                        if let Some(feat) = layer.features.iter().find(|f| f.id == first_fid) {
+                            if let Some(style) = feat.style_override {
+                                for (lid, fid) in &state.selected_features {
+                                    if let Some(l) = workspace.layers.get_mut(lid) {
+                                        if let Some(f) =
+                                            l.features.iter_mut().find(|f| f.id == *fid)
+                                        {
+                                            f.style_override = Some(style);
+                                        }
+                                        l.bump_revision();
+                                    }
+                                }
+                                history.mark_dirty();
+                            }
+                        }
+                    }
+                }
+            }
+            if apply_to_layer {
+                for lid in &layer_ids {
+                    if let Some(layer) = workspace.layers.get_mut(lid) {
+                        // Aplica o estilo da primeira feição com style_override, senão o estilo da camada.
+                        let style = state
+                            .selected_features
+                            .iter()
+                            .find_map(|(lid2, fid)| {
+                                if lid2 == lid {
+                                    layer
+                                        .features
+                                        .iter()
+                                        .find(|f| f.id == *fid)
+                                        .and_then(|f| f.style_override)
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(layer.style);
+                        layer.style = style;
+                        layer.bump_revision();
+                        history.mark_dirty();
+                    }
+                }
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_feature_action_buttons(
+    ui: &mut egui::Ui,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    layer_id: LayerId,
+    feature_id: FeatureId,
+    orig_feat: &Feature,
+    action: &mut PlacesAction,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .small_button(format!("{} {}", icons::CHAT_TEXT, strings::BALLOON_VIEW))
+            .clicked()
+        {
+            *action = PlacesAction::OpenBalloon {
+                layer_id,
+                feature_id,
+            };
+        }
+        if ui
+            .small_button(format!(
+                "{} {}",
+                icons::PENCIL_LINE,
+                strings::FEAT_PROP_EDIT_VERTICES
+            ))
+            .clicked()
+        {
+            *action = PlacesAction::StartVertexEdit {
+                layer_id,
+                feature_id,
+            };
+        }
+        if matches!(
+            orig_feat.geometry,
+            geo_types::Geometry::LineString(_) | geo_types::Geometry::MultiLineString(_)
+        ) && ui
+            .small_button(format!(
+                "{} {}",
+                icons::MOUNTAINS,
+                strings::ELEV_PROFILE_TITLE
+            ))
+            .clicked()
+        {
+            *action = PlacesAction::OpenElevationProfile {
+                layer_id,
+                feature_id,
+            };
+        }
+        if ui
+            .small_button(format!("{} {}", icons::TABLE, strings::TOOL_TABLE))
+            .clicked()
+        {
+            *action = PlacesAction::OpenAttributeTable(layer_id);
+        }
+        if ui
+            .small_button(format!("{} {}", icons::TRASH, strings::FEAT_PROP_DELETE))
+            .clicked()
+            && let Some(cmd) = WorkspaceCommand::delete_feature(workspace, layer_id, feature_id)
+            && history.execute(cmd, workspace)
+        {
+            state
+                .selected_features
+                .retain(|&(lid, fid)| lid != layer_id || fid != feature_id);
+        }
+    });
+}
+
+fn draw_feature_text_editor(
+    ui: &mut egui::Ui,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    layer_id: LayerId,
+    orig_feat: &Feature,
+) {
+    ui.label(RichText::new(strings::FEAT_PROP_NAME).small());
+    let name_resp =
+        ui.add(TextEdit::singleline(&mut state.feat_name_buf).desired_width(f32::INFINITY));
+    ui.label(RichText::new(strings::FEAT_PROP_DESC).small());
+    let desc_resp = ui.add(
+        TextEdit::multiline(&mut state.feat_desc_buf)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY),
+    );
+
+    let modified =
+        state.feat_name_buf != orig_feat.name || state.feat_desc_buf != orig_feat.description;
+    let enter_name = name_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let commit_clicked = modified && ui.small_button(strings::FEAT_PROP_APPLY).clicked();
+    if modified
+        && (enter_name || name_resp.lost_focus() || desc_resp.lost_focus() || commit_clicked)
+    {
+        let mut updated = orig_feat.clone();
+        let trimmed = state.feat_name_buf.trim();
+        if !trimmed.is_empty() {
+            trimmed.clone_into(&mut updated.name);
+        }
+        updated.description.clone_from(&state.feat_desc_buf);
+        if updated != *orig_feat {
+            history.execute(
+                WorkspaceCommand::UpdateFeature {
+                    layer_id,
+                    feature_id: orig_feat.id,
+                    before: Box::new(orig_feat.clone()),
+                    after: Box::new(updated),
+                },
+                workspace,
+            );
+        }
+    }
+}
+
+fn draw_feature_metrics(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    feat: &Feature,
+    alqueire: AlqueireKind,
+) {
+    let metrics = geodesic_geometry_metrics(&feat.geometry);
+    let len = metrics.length_m.filter(|v| *v > 0.0);
+    let area = metrics.area_m2.filter(|v| *v > 0.0);
+    let perim = metrics.perimeter_m.filter(|v| *v > 0.0);
+    if len.is_none() && area.is_none() && perim.is_none() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(strings::FEAT_PROP_METRICS)
+            .small()
+            .strong()
+            .color(palette.muted),
+    );
+    if let Some(length_m) = len {
+        ui.label(
+            RichText::new(format!(
+                "{}: {}",
+                strings::FEAT_PROP_LENGTH,
+                format_distance_pt(length_m)
+            ))
+            .small()
+            .monospace(),
+        );
+    }
+    if let Some(area_m2) = area {
+        ui.label(
+            RichText::new(format!(
+                "{}: {}",
+                strings::FEAT_PROP_AREA,
+                format_area_pt(area_m2, alqueire.sq_meters(), "alq")
+            ))
+            .small()
+            .monospace(),
+        );
+    }
+    if let Some(perimeter_m) = perim {
+        ui.label(
+            RichText::new(format!(
+                "{}: {}",
+                strings::FEAT_PROP_PERIMETER,
+                format_distance_pt(perimeter_m)
+            ))
+            .small()
+            .monospace(),
+        );
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn draw_feature_style_editor(
+    ui: &mut egui::Ui,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+    layer_id: LayerId,
+    layer_style: rm_core::LayerStyle,
+    orig_feat: &Feature,
+) {
+    ui.add_space(4.0);
+    let mut has_custom = orig_feat.style_override.is_some();
+    let mut has_label_override = orig_feat.label_override.is_some();
+    if ui
+        .checkbox(&mut has_custom, strings::FEAT_PROP_CUSTOM_STYLE)
+        .changed()
+    {
+        let mut updated = orig_feat.clone();
+        updated.style_override = has_custom.then_some(layer_style);
+        history.execute(
+            WorkspaceCommand::UpdateFeature {
+                layer_id,
+                feature_id: orig_feat.id,
+                before: Box::new(orig_feat.clone()),
+                after: Box::new(updated),
+            },
+            workspace,
+        );
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new(strings::FEAT_STYLE_LABEL).small().strong());
+    ui.add_space(2.0);
+    if ui
+        .checkbox(&mut has_label_override, strings::FEAT_STYLE_LABEL_ENABLE)
+        .changed()
+    {
+        let mut updated = orig_feat.clone();
+        updated.label_override = has_label_override.then_some(FeatureLabelOverride::default());
+        history.execute(
+            WorkspaceCommand::UpdateFeature {
+                layer_id,
+                feature_id: orig_feat.id,
+                before: Box::new(orig_feat.clone()),
+                after: Box::new(updated),
+            },
+            workspace,
+        );
+    }
+
+    if let Some(mut st) = orig_feat.style_override {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(strings::PLACES_STROKE).small());
+            changed |= edit_rgba_color(ui, &mut st.stroke_color);
+            ui.label(RichText::new(strings::PLACES_FILL).small());
+            changed |= edit_rgba_color(ui, &mut st.fill_color);
+            ui.label(RichText::new(strings::PLACES_POINT).small());
+            changed |= edit_rgba_color(ui, &mut st.point_color);
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(strings::FEAT_PROP_STROKE_WIDTH).small());
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut st.stroke_width_px)
+                        .range(0.5..=12.0)
+                        .speed(0.1),
+                )
+                .changed();
+            ui.label(RichText::new(strings::FEAT_PROP_POINT_SIZE).small());
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut st.point_radius_px)
+                        .range(2.0..=16.0)
+                        .speed(0.1),
+                )
+                .changed();
+        });
+        if changed {
+            let mut updated = orig_feat.clone();
+            updated.style_override = Some(st);
+            history.execute(
+                WorkspaceCommand::UpdateFeature {
+                    layer_id,
+                    feature_id: orig_feat.id,
+                    before: Box::new(orig_feat.clone()),
+                    after: Box::new(updated),
+                },
+                workspace,
+            );
+        }
+    }
+
+    if let Some(mut lbl) = orig_feat.label_override.clone() {
+        let mut changed = false;
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(strings::FEAT_STYLE_LABEL_FIELD).small());
+            let mut field = lbl.field.clone();
+            let changed_field = ui.text_edit_singleline(&mut field).changed();
+            if changed_field {
+                lbl.field = field;
+            }
+            ui.label(RichText::new(strings::FEAT_STYLE_LABEL_SIZE).small());
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut lbl.font_size_px)
+                        .range(8.0..=28.0)
+                        .speed(0.2)
+                        .suffix(" px"),
+                )
+                .changed();
+        });
+        if changed {
+            let mut updated = orig_feat.clone();
+            updated.label_override = Some(lbl);
+            history.execute(
+                WorkspaceCommand::UpdateFeature {
+                    layer_id,
+                    feature_id: orig_feat.id,
+                    before: Box::new(orig_feat.clone()),
+                    after: Box::new(updated),
+                },
+                workspace,
+            );
+        }
+    }
+}
+
+fn edit_rgba_color(ui: &mut egui::Ui, color: &mut ColorRgba) -> bool {
+    let mut c32 = Color32::from_rgba_unmultiplied(color.0[0], color.0[1], color.0[2], color.0[3]);
+    if ui.color_edit_button_srgba(&mut c32).changed() {
+        *color = ColorRgba([c32.r(), c32.g(), c32.b(), c32.a()]);
+        true
+    } else {
+        false
+    }
+}
+
+fn target_folder_for_new_item(
+    selected: Option<NodeId>,
+    workspace: &WorkspaceState,
+) -> Option<NodeId> {
+    let nid = selected?;
+    let node = workspace.nodes.get(&nid)?;
+    match &node.kind {
+        TreeNodeKind::Folder(_) => Some(nid),
+        TreeNodeKind::Layer(_) => node.parent,
+    }
+}
+
+fn try_move_node(
+    node_id: NodeId,
+    new_parent: Option<NodeId>,
+    new_index: usize,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+) {
+    let Some(node) = workspace.nodes.get(&node_id) else {
+        return;
+    };
+    let old_parent = node.parent;
+    let Some(old_index) = workspace
+        .children_of(old_parent)
+        .iter()
+        .position(|&id| id == node_id)
+    else {
+        return;
+    };
+    if old_parent == new_parent && old_index == new_index {
+        return;
+    }
+    history.execute(
+        WorkspaceCommand::MoveNode {
+            node_id,
+            old_parent,
+            old_index,
+            new_parent,
+            new_index,
+        },
+        workspace,
+    );
+}
+
+fn shift_node(
+    node_id: NodeId,
+    delta: isize,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+) {
+    let Some(node) = workspace.nodes.get(&node_id) else {
+        return;
+    };
+    let parent = node.parent;
+    let siblings = workspace.children_of(parent);
+    let Some(old_index) = siblings.iter().position(|&id| id == node_id) else {
+        return;
+    };
+    let target = old_index.saturating_add_signed(delta);
+    if target >= siblings.len() || target == old_index {
+        return;
+    }
+    history.execute(
+        WorkspaceCommand::MoveNode {
+            node_id,
+            old_parent: parent,
+            old_index,
+            new_parent: parent,
+            new_index: target,
+        },
+        workspace,
+    );
+}
+
+fn delete_node(
+    node_id: NodeId,
+    state: &mut PlacesPanelState,
+    workspace: &mut WorkspaceState,
+    history: &mut CommandHistory,
+) {
+    let node = workspace.nodes.get(&node_id);
+    let has_children = node.is_some_and(
+        |n| matches!(&n.kind, TreeNodeKind::Folder(folder) if !folder.children.is_empty()),
+    );
+    let is_layer = node.is_some_and(|n| matches!(&n.kind, TreeNodeKind::Layer(_)));
+
+    // Se for pasta com filhos ou camada, pede confirmação.
+    if has_children || is_layer {
+        state.pending_delete = Some(node_id);
+        return;
+    }
+
+    // Caso contrário, exclui diretamente.
+    if let Some(snapshot) = WorkspaceCommand::snapshot_subtree(workspace, node_id) {
+        history.execute(WorkspaceCommand::DeleteNode { snapshot }, workspace);
+        if state.selected_node == Some(node_id) {
+            state.selected_node = None;
+        }
+    }
+}

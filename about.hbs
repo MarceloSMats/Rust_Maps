@@ -1,0 +1,9 @@
+# RustMaps — Licenças de Componentes de Terceiros
+# Gerado automaticamente a partir do Cargo.lock via cargo-about.
+# Formato: NOME | VERSÃO | LICENÇA_SPDX | REPOSITÓRIO
+
+{{#each overview}}
+{{#each used_by}}
+{{crate.name}} | {{crate.version}} | {{../name}} | {{#if crate.repository}}{{crate.repository}}{{else}}{{crate.homepage}}{{/if}}
+{{/each}}
+{{/each}}

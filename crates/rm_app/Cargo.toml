@@ -1,0 +1,43 @@
+[package]
+name = "rm_app"
+description = "RustMaps — visualizador geoespacial offline, leve e rápido"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rustmaps"
+path = "src/main.rs"
+
+[features]
+default = []
+tracy = ["dep:tracing-tracy"]
+
+[dependencies]
+rm_core.workspace = true
+rm_crs = { workspace = true, features = ["serde"] }
+rm_export.workspace = true
+rm_geom.workspace = true
+rm_io.workspace = true
+rm_raster.workspace = true
+rm_render.workspace = true
+rm_store.workspace = true
+rm_tiles.workspace = true
+geo-types.workspace = true
+crossbeam-channel.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+egui-phosphor.workspace = true
+rfd.workspace = true
+image.workspace = true
+serde.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-tracy = { workspace = true, optional = true }
+
+[lints]
+workspace = true

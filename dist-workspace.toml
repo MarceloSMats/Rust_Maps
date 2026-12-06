@@ -1,0 +1,21 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.28.0"
+ci = "github"
+installers = ["msi"]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+include = [
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "assets/THIRD_PARTY_LICENSES.txt",
+    "assets/basemaps.json",
+]
+pr-run-mode = "plan"
+allow-dirty = ["ci"]

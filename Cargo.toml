@@ -1,0 +1,108 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Marcelo"]
+repository = "https://github.com/marcelo/rustmaps"
+publish = false
+
+[workspace.dependencies]
+# Crates internas
+rm_core = { path = "crates/rm_core" }
+rm_crs = { path = "crates/rm_crs" }
+rm_geom = { path = "crates/rm_geom" }
+rm_io = { path = "crates/rm_io" }
+rm_store = { path = "crates/rm_store" }
+rm_tiles = { path = "crates/rm_tiles" }
+rm_render = { path = "crates/rm_render" }
+rm_export = { path = "crates/rm_export" }
+rm_raster = { path = "crates/rm_raster" }
+
+# Interface
+eframe = { version = "0.38", default-features = false, features = [
+    "wgpu",
+    "default_fonts",
+    "persistence",
+    "x11",
+    "wayland",
+] }
+egui = "0.38"
+egui_extras = "0.38"
+egui-phosphor = "0.15"
+rfd = "0.17"
+
+# SRC e importação vetorial
+proj4rs = "0.3"
+crs-definitions = "0.6"
+shapefile = { version = "0.9", features = ["geo-types", "encoding_rs"] }
+encoding_rs = "0.8"
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+csv = "1.4"
+wkt = "0.15"
+
+# GPU, geometria e imagens
+geographiclib-rs = "0.2"
+wgpu = "30"
+bytemuck = { version = "1.25", features = ["derive"] }
+lyon_tessellation = "1.0"
+geo = "0.34"
+geo-types = { version = "0.7", features = ["serde"] }
+rstar = "0.14"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+tiff = "0.11"
+
+# Armazenamento e rede
+rusqlite = { version = "0.43", default-features = false, features = ["cache", "bundled"] }
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "charset",
+    "http2",
+    "system-proxy",
+    "gzip",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
+rayon = "1.12"
+crossbeam-channel = "0.5"
+directories = "6"
+
+# Utilidades
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-tracy = "0.11"
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+# Dependências otimizadas mesmo em debug: UI e renderização ficam fluidas durante o desenvolvimento.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dist]
+inherits = "release"

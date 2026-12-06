@@ -1,0 +1,29 @@
+[package]
+name = "rm_tiles"
+description = "Fontes XYZ/TMS, catálogo de basemaps, fila HTTP e cache SQLite LRU do RustMaps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rm_crs = { workspace = true, features = ["serde"] }
+rusqlite.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+rayon.workspace = true
+crossbeam-channel.workspace = true
+image.workspace = true
+directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+quick-xml.workspace = true
+geo-types.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

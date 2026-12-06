@@ -1,0 +1,19 @@
+[package]
+name = "rm_geom"
+description = "Cálculos geodésicos (distância, azimute, perímetro, área, círculo) e formatação rural do RustMaps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rm_crs.workspace = true
+geo.workspace = true
+geo-types.workspace = true
+geographiclib-rs.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
