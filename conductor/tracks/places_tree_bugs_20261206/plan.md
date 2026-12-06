@@ -7,10 +7,10 @@
   - [x] Implementar `WorkspaceCommand::GroupNodesInFolder` (com construtor auxiliar em `WorkspaceCommand`) em `crates/rm_core/src/command.rs`, criando a nova pasta expandida na posição do alvo e movendo alvo e arrastado para dentro dela.
   - [x] Refatorar e confirmar que todos os testes em `rm_core` passam (`cargo test -p rm_core`).
 
-- [ ] Task: Garantir cálculo exato de índices em `MoveNode` e roundtrip de persistência (`rm_core` / `rm_store`)
-  - [ ] Escrever testes unitários (Red) cobrindo movimentação para cima e para baixo no mesmo pai (sem erro off-by-one), movimentação para dentro de pasta (expandindo-a quando solicitado) e persistência `save`/`load` em `PlacesStore` após renomeação, exclusão e agrupamento em pasta.
-  - [ ] Ajustar helpers de cálculo de índice/movimentação e garantir `history.mark_dirty()` / revisão consistente para autosave em `meus_lugares.gpkg`.
-  - [ ] Verificar passagem completa de `cargo test -p rm_core -p rm_store`.
+- [x] Task: Garantir cálculo exato de índices em `MoveNode` e roundtrip de persistência (`rm_core` / `rm_store`) (9f54b40)
+  - [x] Escrever testes unitários (Red) cobrindo movimentação para cima e para baixo no mesmo pai (sem erro off-by-one), movimentação para dentro de pasta (expandindo-a quando solicitado) e persistência `save`/`load` em `PlacesStore` após renomeação, exclusão e agrupamento em pasta.
+  - [x] Ajustar helpers de cálculo de índice/movimentação e garantir `history.mark_dirty()` / revisão consistente para autosave em `meus_lugares.gpkg`.
+  - [x] Verificar passagem completa de `cargo test -p rm_core -p rm_store`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
