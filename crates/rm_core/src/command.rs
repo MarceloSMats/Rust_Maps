@@ -300,6 +300,57 @@ impl WorkspaceCommand {
         })
     }
 
+    /// Cria comando `MoveNode` ajustando `raw_insert_index` quando o nó permanece no mesmo pai.
+    /// Retorna `None` se o movimento for inválido, formar ciclo ou não alterar a posição.
+    #[must_use]
+    pub fn move_node_to_slot(
+        state: &WorkspaceState,
+        node_id: NodeId,
+        new_parent: Option<NodeId>,
+        raw_insert_index: usize,
+    ) -> Option<Self> {
+        let node = state.nodes.get(&node_id)?;
+        if let Some(target_folder) = new_parent {
+            if state.is_descendant(target_folder, node_id) {
+                return None;
+            }
+            let is_folder = matches!(
+                state.nodes.get(&target_folder),
+                Some(TreeNode {
+                    kind: TreeNodeKind::Folder(_),
+                    ..
+                })
+            );
+            if !is_folder {
+                return None;
+            }
+        }
+
+        let old_parent = node.parent;
+        let old_index = state
+            .children_of(old_parent)
+            .iter()
+            .position(|&id| id == node_id)?;
+        let clamped_raw = raw_insert_index.min(state.children_of(new_parent).len());
+        let new_index = if old_parent == new_parent && old_index < clamped_raw {
+            clamped_raw - 1
+        } else {
+            clamped_raw
+        };
+
+        if old_parent == new_parent && old_index == new_index {
+            return None;
+        }
+
+        Some(Self::MoveNode {
+            node_id,
+            old_parent,
+            old_index,
+            new_parent,
+            new_index,
+        })
+    }
+
     /// Captura um instantâneo da subárvore iniciada em `node_id` antes de excluí-la.
     #[must_use]
     pub fn snapshot_subtree(state: &WorkspaceState, node_id: NodeId) -> Option<SubtreeSnapshot> {
@@ -763,6 +814,15 @@ fn move_node(
         return false;
     }
     insert_child(state, new_parent, new_index, node_id);
+    if new_parent != old_parent
+        && let Some(target_folder) = new_parent
+        && let Some(TreeNode {
+            kind: TreeNodeKind::Folder(folder),
+            ..
+        }) = state.nodes.get_mut(&target_folder)
+    {
+        folder.expanded = true;
+    }
     true
 }
 

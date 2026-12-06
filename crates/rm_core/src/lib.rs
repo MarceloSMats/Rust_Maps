@@ -705,4 +705,108 @@ mod tests {
         assert_eq!(state.root_children, vec![folder_a]);
         assert_eq!(state.children_of(Some(folder_a)), &[layer_in_a]);
     }
+
+    #[test]
+    fn move_node_to_slot_ajusta_indice_para_baixo_e_para_cima_no_mesmo_pai() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let a = make_test_layer_node(&mut state, &mut history, None, 0, "A");
+        let b = make_test_layer_node(&mut state, &mut history, None, 1, "B");
+        let c = make_test_layer_node(&mut state, &mut history, None, 2, "C");
+
+        // No-ops: mover A (indice 0) para slot 0 ou slot 1 nao altera a ordem.
+        assert!(WorkspaceCommand::move_node_to_slot(&state, a, None, 0).is_none());
+        assert!(WorkspaceCommand::move_node_to_slot(&state, a, None, 1).is_none());
+
+        // Mover A para baixo (slot 2 = entre B e C) -> [B, A, C].
+        let cmd_mid =
+            WorkspaceCommand::move_node_to_slot(&state, a, None, 2).expect("mover A entre B e C");
+        assert!(history.execute(cmd_mid, &mut state));
+        assert_eq!(state.root_children, vec![b, a, c]);
+        assert!(history.undo(&mut state));
+        assert_eq!(state.root_children, vec![a, b, c]);
+        assert!(history.redo(&mut state));
+        assert_eq!(state.root_children, vec![b, a, c]);
+        assert!(history.undo(&mut state));
+
+        // De [A, B, C], mover A para o fim (slot 3 = depois de C) -> [B, C, A].
+        let cmd_end =
+            WorkspaceCommand::move_node_to_slot(&state, a, None, 3).expect("mover A para o fim");
+        assert!(history.execute(cmd_end, &mut state));
+        assert_eq!(state.root_children, vec![b, c, a]);
+        assert!(history.undo(&mut state));
+        assert_eq!(state.root_children, vec![a, b, c]);
+
+        // De [A, B, C], mover C para antes de B (slot 1) -> [A, C, B].
+        let cmd_up =
+            WorkspaceCommand::move_node_to_slot(&state, c, None, 1).expect("mover C antes de B");
+        assert!(history.execute(cmd_up, &mut state));
+        assert_eq!(state.root_children, vec![a, c, b]);
+
+        // Prevencao de ciclo com pasta e descendente.
+        let folder_id = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: folder_id,
+                parent: None,
+                index: 3,
+                name: "Pasta".to_owned(),
+            },
+            &mut state,
+        ));
+        let child_folder = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: child_folder,
+                parent: Some(folder_id),
+                index: 0,
+                name: "Subpasta".to_owned(),
+            },
+            &mut state,
+        ));
+        assert!(
+            WorkspaceCommand::move_node_to_slot(&state, folder_id, Some(folder_id), 0).is_none()
+        );
+        assert!(
+            WorkspaceCommand::move_node_to_slot(&state, folder_id, Some(child_folder), 0).is_none()
+        );
+    }
+
+    #[test]
+    fn move_node_para_dentro_de_pasta_recolhida_expande_pasta() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let folder_id = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: folder_id,
+                parent: None,
+                index: 0,
+                name: "Recolhida".to_owned(),
+            },
+            &mut state,
+        ));
+        if let Some(TreeNode {
+            kind: TreeNodeKind::Folder(folder),
+            ..
+        }) = state.nodes.get_mut(&folder_id)
+        {
+            folder.expanded = false;
+        }
+        let layer_id = make_test_layer_node(&mut state, &mut history, None, 1, "Camada");
+
+        let cmd = WorkspaceCommand::move_node_to_slot(&state, layer_id, Some(folder_id), 0)
+            .expect("mover para pasta recolhida");
+        assert!(history.execute(cmd, &mut state));
+
+        match &state.nodes[&folder_id].kind {
+            TreeNodeKind::Folder(folder) => {
+                assert!(folder.expanded);
+                assert_eq!(folder.children, vec![layer_id]);
+            }
+            TreeNodeKind::Layer(_) => panic!("esperava pasta"),
+        }
+    }
 }

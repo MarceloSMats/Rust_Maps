@@ -1125,4 +1125,85 @@ mod tests {
         assert_eq!(legacy_l1.symbology, Symbology::Single);
         assert_eq!(legacy_l1.labeling, LabelConfig::default());
     }
+
+    #[test]
+    fn persiste_renomeacao_exclusao_e_agrupamento_em_pasta() {
+        let mut store = PlacesStore::open_in_memory().expect("abrir memoria");
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let n1 = NodeId::new();
+        let l1 = WorkspaceState::create_sample_layer("Original 1", 0);
+        let id1 = l1.id;
+        let n2 = NodeId::new();
+        let l2 = WorkspaceState::create_sample_layer("Original 2", 1);
+        let id2 = l2.id;
+        let n3 = NodeId::new();
+        let l3 = WorkspaceState::create_sample_layer("Para Excluir", 2);
+        let id3 = l3.id;
+
+        assert!(history.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id: n1,
+                parent: None,
+                index: 0,
+                layer: l1,
+            },
+            &mut state,
+        ));
+        assert!(history.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id: n2,
+                parent: None,
+                index: 1,
+                layer: l2,
+            },
+            &mut state,
+        ));
+        assert!(history.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id: n3,
+                parent: None,
+                index: 2,
+                layer: l3,
+            },
+            &mut state,
+        ));
+
+        assert!(history.execute(
+            WorkspaceCommand::RenameNode {
+                node_id: n1,
+                old_name: "Original 1".to_owned(),
+                new_name: "Fazenda Norte".to_owned(),
+            },
+            &mut state,
+        ));
+
+        let folder_id = NodeId::new();
+        let group_cmd =
+            WorkspaceCommand::group_nodes_in_folder(&state, n2, n1, folder_id, "Talhões")
+                .expect("agrupar em pasta");
+        assert!(history.execute(group_cmd, &mut state));
+
+        let snap = WorkspaceCommand::snapshot_subtree(&state, n3).expect("snapshot");
+        assert!(history.execute(WorkspaceCommand::DeleteNode { snapshot: snap }, &mut state));
+        assert!(history.take_dirty());
+
+        store.save(&state).expect("salvar estado");
+        let loaded = store.load().expect("carregar estado");
+
+        assert_eq!(loaded.root_children, vec![folder_id]);
+        match &loaded.nodes[&folder_id].kind {
+            TreeNodeKind::Folder(folder) => {
+                assert_eq!(folder.name, "Talhões");
+                assert!(folder.expanded);
+                assert_eq!(folder.children, vec![n1, n2]);
+            }
+            TreeNodeKind::Layer(_) => panic!("esperava pasta na raiz"),
+        }
+        assert_eq!(loaded.layers[&id1].name, "Fazenda Norte");
+        assert!(loaded.layers.contains_key(&id2));
+        assert!(!loaded.layers.contains_key(&id3));
+        assert!(!loaded.nodes.contains_key(&n3));
+    }
 }
