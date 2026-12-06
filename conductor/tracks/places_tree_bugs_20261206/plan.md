@@ -14,7 +14,7 @@
 
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
-## Fase 2: Correção de Exclusão e Renomeação no Painel "Meus Lugares" (`rm_app`)
+## Fase 2: Correção de Exclusão e Renomeação no Painel "Meus Lugares" (`rm_app`) [checkpoint: 492490b]
 
 - [x] Task: Corrigir exclusão de camadas/pastas (modal de confirmação, limpeza de seleção e atalho `Delete`) (9af132f)
   - [x] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` validando: persistência do modal de confirmação entre múltiplos frames após acionar menu de contexto ou ícone de lixeira, cancelamento via botão **Cancelar** e `Esc`, confirmação via botão **Excluir** e `Enter`, preservação de `selected_features` de camadas não excluídas (corrigindo `f.id != *fid`), exclusão imediata de pasta vazia, reversão com `Ctrl+Z` e disparo via tecla `Delete` apenas fora de campos de texto.
@@ -26,7 +26,7 @@
   - [x] Substituir `edit.request_focus()` por controle de foco único (`rename_focus_pending: bool` em `PlacesPanelState`), ajustar lógica de commit (`Enter` ou `lost_focus()` sem `Esc`) e unificar o tratamento do atalho `F2` entre `crates/rm_app/src/app.rs` e `crates/rm_app/src/places_panel.rs`.
   - [x] Refatorar e confirmar que todos os testes de renomeação passam (`cargo test -p rm_app`).
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 3: Drag-and-Drop Fluido e Criação de Pasta por Agrupamento (`rm_app`)
 
