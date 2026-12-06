@@ -21,10 +21,10 @@
   - [x] Corrigir o ciclo de vida de `state.pending_delete` em `crates/rm_app/src/places_panel.rs` (não chamar `.take()` antes da decisão do usuário), corrigir `state.selected_features.retain` (`f.id == *fid`), limpar `selected_node`/`renaming_node` quando afetados, adicionar suporte a `Enter`/`Esc` no modal e conectar o atalho `Delete` em `crates/rm_app/src/app.rs` / `places_panel.rs` respeitando `ctx.egui_wants_keyboard_input()`.
   - [x] Refatorar e confirmar que todos os testes de exclusão passam (`cargo test -p rm_app`).
 
-- [ ] Task: Corrigir renomeação inline (foco único, persistência em `Enter`/blur, cancelamento em `Esc` e `F2` unificado)
-  - [ ] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` validando: início da renomeação via menu de contexto, botão lápis, `F2` e duplo-clique em pasta; persistência do novo nome ao pressionar `Enter`; persistência ao perder foco (clicar fora); cancelamento ao pressionar `Esc`; descarte de nomes vazios/só espaços; marcação de `dirty` no `CommandHistory`; e `Ctrl+Z`/`Ctrl+Y`.
-  - [ ] Substituir `edit.request_focus()` por controle de foco único (`rename_focus_pending: bool` em `PlacesPanelState`), ajustar lógica de commit (`Enter` ou `lost_focus()` sem `Esc`) e unificar o tratamento do atalho `F2` entre `crates/rm_app/src/app.rs` e `crates/rm_app/src/places_panel.rs`.
-  - [ ] Refatorar e confirmar que todos os testes de renomeação passam (`cargo test -p rm_app`).
+- [x] Task: Corrigir renomeação inline (foco único, persistência em `Enter`/blur, cancelamento em `Esc` e `F2` unificado) (492490b)
+  - [x] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` validando: início da renomeação via menu de contexto, botão lápis, `F2` e duplo-clique em pasta; persistência do novo nome ao pressionar `Enter`; persistência ao perder foco (clicar fora); cancelamento ao pressionar `Esc`; descarte de nomes vazios/só espaços; marcação de `dirty` no `CommandHistory`; e `Ctrl+Z`/`Ctrl+Y`.
+  - [x] Substituir `edit.request_focus()` por controle de foco único (`rename_focus_pending: bool` em `PlacesPanelState`), ajustar lógica de commit (`Enter` ou `lost_focus()` sem `Esc`) e unificar o tratamento do atalho `F2` entre `crates/rm_app/src/app.rs` e `crates/rm_app/src/places_panel.rs`.
+  - [x] Refatorar e confirmar que todos os testes de renomeação passam (`cargo test -p rm_app`).
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
