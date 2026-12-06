@@ -16,10 +16,10 @@
 
 ## Fase 2: Correção de Exclusão e Renomeação no Painel "Meus Lugares" (`rm_app`)
 
-- [ ] Task: Corrigir exclusão de camadas/pastas (modal de confirmação, limpeza de seleção e atalho `Delete`)
-  - [ ] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` validando: persistência do modal de confirmação entre múltiplos frames após acionar menu de contexto ou ícone de lixeira, cancelamento via botão **Cancelar** e `Esc`, confirmação via botão **Excluir** e `Enter`, preservação de `selected_features` de camadas não excluídas (corrigindo `f.id != *fid`), exclusão imediata de pasta vazia, reversão com `Ctrl+Z` e disparo via tecla `Delete` apenas fora de campos de texto.
-  - [ ] Corrigir o ciclo de vida de `state.pending_delete` em `crates/rm_app/src/places_panel.rs` (não chamar `.take()` antes da decisão do usuário), corrigir `state.selected_features.retain` (`f.id == *fid`), limpar `selected_node`/`renaming_node` quando afetados, adicionar suporte a `Enter`/`Esc` no modal e conectar o atalho `Delete` em `crates/rm_app/src/app.rs` / `places_panel.rs` respeitando `ctx.egui_wants_keyboard_input()`.
-  - [ ] Refatorar e confirmar que todos os testes de exclusão passam (`cargo test -p rm_app`).
+- [x] Task: Corrigir exclusão de camadas/pastas (modal de confirmação, limpeza de seleção e atalho `Delete`) (9af132f)
+  - [x] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` validando: persistência do modal de confirmação entre múltiplos frames após acionar menu de contexto ou ícone de lixeira, cancelamento via botão **Cancelar** e `Esc`, confirmação via botão **Excluir** e `Enter`, preservação de `selected_features` de camadas não excluídas (corrigindo `f.id != *fid`), exclusão imediata de pasta vazia, reversão com `Ctrl+Z` e disparo via tecla `Delete` apenas fora de campos de texto.
+  - [x] Corrigir o ciclo de vida de `state.pending_delete` em `crates/rm_app/src/places_panel.rs` (não chamar `.take()` antes da decisão do usuário), corrigir `state.selected_features.retain` (`f.id == *fid`), limpar `selected_node`/`renaming_node` quando afetados, adicionar suporte a `Enter`/`Esc` no modal e conectar o atalho `Delete` em `crates/rm_app/src/app.rs` / `places_panel.rs` respeitando `ctx.egui_wants_keyboard_input()`.
+  - [x] Refatorar e confirmar que todos os testes de exclusão passam (`cargo test -p rm_app`).
 
 - [ ] Task: Corrigir renomeação inline (foco único, persistência em `Enter`/blur, cancelamento em `Esc` e `F2` unificado)
   - [ ] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` validando: início da renomeação via menu de contexto, botão lápis, `F2` e duplo-clique em pasta; persistência do novo nome ao pressionar `Enter`; persistência ao perder foco (clicar fora); cancelamento ao pressionar `Esc`; descarte de nomes vazios/só espaços; marcação de `dirty` no `CommandHistory`; e `Ctrl+Z`/`Ctrl+Y`.
