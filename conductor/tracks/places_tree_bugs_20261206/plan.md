@@ -2,10 +2,10 @@
 
 ## Fase 1: Comandos de Árvore e Agrupamento Atômico (`rm_core`)
 
-- [ ] Task: Implementar comando atômico `GroupNodesInFolder` em `rm_core`
-  - [ ] Escrever testes unitários (Red) em `crates/rm_core/src/command.rs` cobrindo: agrupar duas camadas na raiz, agrupar nós de pais diferentes, preservação da ordem `[alvo, arrastado]`, desfazer/refazer (`Ctrl+Z`/`Ctrl+Y`) restaurando pais e índices originais exatos, e rejeição de ciclo (autoagrupamento ou descendente).
-  - [ ] Implementar `WorkspaceCommand::GroupNodesInFolder` (com construtor auxiliar em `WorkspaceCommand`) em `crates/rm_core/src/command.rs`, criando a nova pasta expandida na posição do alvo e movendo alvo e arrastado para dentro dela.
-  - [ ] Refatorar e confirmar que todos os testes em `rm_core` passam (`cargo test -p rm_core`).
+- [x] Task: Implementar comando atômico `GroupNodesInFolder` em `rm_core` (b4728d7)
+  - [x] Escrever testes unitários (Red) em `crates/rm_core/src/command.rs` cobrindo: agrupar duas camadas na raiz, agrupar nós de pais diferentes, preservação da ordem `[alvo, arrastado]`, desfazer/refazer (`Ctrl+Z`/`Ctrl+Y`) restaurando pais e índices originais exatos, e rejeição de ciclo (autoagrupamento ou descendente).
+  - [x] Implementar `WorkspaceCommand::GroupNodesInFolder` (com construtor auxiliar em `WorkspaceCommand`) em `crates/rm_core/src/command.rs`, criando a nova pasta expandida na posição do alvo e movendo alvo e arrastado para dentro dela.
+  - [x] Refatorar e confirmar que todos os testes em `rm_core` passam (`cargo test -p rm_core`).
 
 - [ ] Task: Garantir cálculo exato de índices em `MoveNode` e roundtrip de persistência (`rm_core` / `rm_store`)
   - [ ] Escrever testes unitários (Red) cobrindo movimentação para cima e para baixo no mesmo pai (sem erro off-by-one), movimentação para dentro de pasta (expandindo-a quando solicitado) e persistência `save`/`load` em `PlacesStore` após renomeação, exclusão e agrupamento em pasta.
