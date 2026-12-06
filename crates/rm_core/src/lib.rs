@@ -510,4 +510,199 @@ mod tests {
         assert!(hit_after.is_none());
         assert_eq!(cache.cached_layer_count(), 0);
     }
+
+    fn make_test_layer_node(
+        state: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        parent: Option<NodeId>,
+        index: usize,
+        name: &str,
+    ) -> NodeId {
+        let nid = NodeId::new();
+        let layer = VectorLayer::new_empty(name, LayerStyle::preset_for_index(0));
+        assert!(history.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id: nid,
+                parent,
+                index,
+                layer,
+            },
+            state,
+        ));
+        nid
+    }
+
+    #[test]
+    fn group_nodes_in_folder_na_raiz_preserva_ordem_e_undo_redo() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let a = make_test_layer_node(&mut state, &mut history, None, 0, "A");
+        let b = make_test_layer_node(&mut state, &mut history, None, 1, "B");
+        let c = make_test_layer_node(&mut state, &mut history, None, 2, "C");
+        let d = make_test_layer_node(&mut state, &mut history, None, 3, "D");
+
+        let folder_id = NodeId::new();
+        let cmd = WorkspaceCommand::group_nodes_in_folder(&state, a, c, folder_id, "Nova pasta")
+            .expect("comando valido");
+        assert!(history.execute(cmd, &mut state));
+
+        assert_eq!(state.root_children, vec![b, folder_id, d]);
+        let folder_node = state.nodes.get(&folder_id).expect("pasta criada");
+        assert_eq!(folder_node.parent, None);
+        match &folder_node.kind {
+            TreeNodeKind::Folder(folder) => {
+                assert!(folder.expanded);
+                assert_eq!(folder.name, "Nova pasta");
+                assert_eq!(folder.children, vec![c, a]);
+            }
+            TreeNodeKind::Layer(_) => panic!("esperava pasta"),
+        }
+        assert_eq!(state.nodes[&c].parent, Some(folder_id));
+        assert_eq!(state.nodes[&a].parent, Some(folder_id));
+
+        assert!(history.undo(&mut state));
+        assert_eq!(state.root_children, vec![a, b, c, d]);
+        assert!(!state.nodes.contains_key(&folder_id));
+        assert_eq!(state.nodes[&a].parent, None);
+        assert_eq!(state.nodes[&c].parent, None);
+
+        assert!(history.redo(&mut state));
+        assert_eq!(state.root_children, vec![b, folder_id, d]);
+        match &state.nodes[&folder_id].kind {
+            TreeNodeKind::Folder(folder) => assert_eq!(folder.children, vec![c, a]),
+            TreeNodeKind::Layer(_) => panic!("esperava pasta"),
+        }
+    }
+
+    #[test]
+    fn group_nodes_in_folder_mesmo_pai_arrastando_para_cima() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let a = make_test_layer_node(&mut state, &mut history, None, 0, "A");
+        let b = make_test_layer_node(&mut state, &mut history, None, 1, "B");
+        let c = make_test_layer_node(&mut state, &mut history, None, 2, "C");
+        let d = make_test_layer_node(&mut state, &mut history, None, 3, "D");
+
+        let folder_id = NodeId::new();
+        let cmd = WorkspaceCommand::group_nodes_in_folder(&state, d, b, folder_id, "Pasta Cima")
+            .expect("comando valido");
+        assert!(history.execute(cmd, &mut state));
+
+        assert_eq!(state.root_children, vec![a, folder_id, c]);
+        match &state.nodes[&folder_id].kind {
+            TreeNodeKind::Folder(folder) => assert_eq!(folder.children, vec![b, d]),
+            TreeNodeKind::Layer(_) => panic!("esperava pasta"),
+        }
+
+        assert!(history.undo(&mut state));
+        assert_eq!(state.root_children, vec![a, b, c, d]);
+    }
+
+    #[test]
+    fn group_nodes_in_folder_de_pais_diferentes_e_undo_redo() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let folder_x = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: folder_x,
+                parent: None,
+                index: 0,
+                name: "Pasta X".to_owned(),
+            },
+            &mut state,
+        ));
+        let x1 = make_test_layer_node(&mut state, &mut history, Some(folder_x), 0, "X1");
+        let d = make_test_layer_node(&mut state, &mut history, Some(folder_x), 1, "D");
+        let x2 = make_test_layer_node(&mut state, &mut history, Some(folder_x), 2, "X2");
+        let a = make_test_layer_node(&mut state, &mut history, None, 1, "A");
+        let b = make_test_layer_node(&mut state, &mut history, None, 2, "B");
+
+        let new_folder = NodeId::new();
+        let cmd = WorkspaceCommand::group_nodes_in_folder(&state, d, a, new_folder, "Grupo")
+            .expect("comando valido");
+        assert!(history.execute(cmd, &mut state));
+
+        assert_eq!(state.children_of(Some(folder_x)), &[x1, x2]);
+        assert_eq!(state.root_children, vec![folder_x, new_folder, b]);
+        assert_eq!(state.children_of(Some(new_folder)), &[a, d]);
+
+        assert!(history.undo(&mut state));
+        assert_eq!(state.children_of(Some(folder_x)), &[x1, d, x2]);
+        assert_eq!(state.nodes[&d].parent, Some(folder_x));
+        assert_eq!(state.root_children, vec![folder_x, a, b]);
+        assert_eq!(state.nodes[&a].parent, None);
+
+        assert!(history.redo(&mut state));
+        assert_eq!(state.children_of(Some(folder_x)), &[x1, x2]);
+        assert_eq!(state.root_children, vec![folder_x, new_folder, b]);
+        assert_eq!(state.children_of(Some(new_folder)), &[a, d]);
+    }
+
+    #[test]
+    fn group_nodes_in_folder_rejeita_autoagrupamento_e_ciclos() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let folder_a = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: folder_a,
+                parent: None,
+                index: 0,
+                name: "Pasta A".to_owned(),
+            },
+            &mut state,
+        ));
+        let layer_in_a =
+            make_test_layer_node(&mut state, &mut history, Some(folder_a), 0, "Camada A");
+
+        assert!(
+            WorkspaceCommand::group_nodes_in_folder(
+                &state,
+                layer_in_a,
+                layer_in_a,
+                NodeId::new(),
+                "Invalida"
+            )
+            .is_none()
+        );
+        assert!(
+            WorkspaceCommand::group_nodes_in_folder(
+                &state,
+                folder_a,
+                layer_in_a,
+                NodeId::new(),
+                "Ciclo 1"
+            )
+            .is_none()
+        );
+        assert!(
+            WorkspaceCommand::group_nodes_in_folder(
+                &state,
+                layer_in_a,
+                folder_a,
+                NodeId::new(),
+                "Ciclo 2"
+            )
+            .is_none()
+        );
+
+        let invalid_cmd = WorkspaceCommand::GroupNodesInFolder {
+            folder_id: NodeId::new(),
+            folder_name: "Ciclo".to_owned(),
+            target_id: layer_in_a,
+            target_parent: Some(folder_a),
+            target_index: 0,
+            dragged_id: folder_a,
+            dragged_parent: None,
+            dragged_index: 0,
+        };
+        assert!(!invalid_cmd.apply(&mut state));
+        assert_eq!(state.root_children, vec![folder_a]);
+        assert_eq!(state.children_of(Some(folder_a)), &[layer_in_a]);
+    }
 }

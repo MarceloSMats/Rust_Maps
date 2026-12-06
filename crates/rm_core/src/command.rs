@@ -82,6 +82,16 @@ pub enum WorkspaceCommand {
         new_parent: Option<NodeId>,
         new_index: usize,
     },
+    GroupNodesInFolder {
+        folder_id: NodeId,
+        folder_name: String,
+        target_id: NodeId,
+        target_parent: Option<NodeId>,
+        target_index: usize,
+        dragged_id: NodeId,
+        dragged_parent: Option<NodeId>,
+        dragged_index: usize,
+    },
     DeleteNode {
         snapshot: SubtreeSnapshot,
     },
@@ -247,6 +257,49 @@ impl WorkspaceCommand {
         })
     }
 
+    /// Cria comando atômico para agrupar `target_id` e `dragged_id` dentro de uma nova pasta
+    /// inserida na posição de `target_id`. Retorna `None` se os nós forem inválidos, iguais ou
+    /// formarem ciclo de ancestralidade.
+    #[must_use]
+    pub fn group_nodes_in_folder(
+        state: &WorkspaceState,
+        dragged_id: NodeId,
+        target_id: NodeId,
+        folder_id: NodeId,
+        folder_name: impl Into<String>,
+    ) -> Option<Self> {
+        if dragged_id == target_id {
+            return None;
+        }
+        let target_node = state.nodes.get(&target_id)?;
+        let dragged_node = state.nodes.get(&dragged_id)?;
+        if state.is_descendant(target_id, dragged_id) || state.is_descendant(dragged_id, target_id)
+        {
+            return None;
+        }
+        let target_parent = target_node.parent;
+        let dragged_parent = dragged_node.parent;
+        let target_index = state
+            .children_of(target_parent)
+            .iter()
+            .position(|&id| id == target_id)?;
+        let dragged_index = state
+            .children_of(dragged_parent)
+            .iter()
+            .position(|&id| id == dragged_id)?;
+
+        Some(Self::GroupNodesInFolder {
+            folder_id,
+            folder_name: folder_name.into(),
+            target_id,
+            target_parent,
+            target_index,
+            dragged_id,
+            dragged_parent,
+            dragged_index,
+        })
+    }
+
     /// Captura um instantâneo da subárvore iniciada em `node_id` antes de excluí-la.
     #[must_use]
     pub fn snapshot_subtree(state: &WorkspaceState, node_id: NodeId) -> Option<SubtreeSnapshot> {
@@ -327,6 +380,23 @@ impl WorkspaceCommand {
                 new_index,
                 ..
             } => move_node(state, *node_id, *old_parent, *new_parent, *new_index),
+            Self::GroupNodesInFolder {
+                folder_id,
+                folder_name,
+                target_id,
+                target_parent,
+                dragged_id,
+                dragged_parent,
+                ..
+            } => group_nodes_in_folder_apply(
+                state,
+                *folder_id,
+                folder_name,
+                *target_id,
+                *target_parent,
+                *dragged_id,
+                *dragged_parent,
+            ),
             Self::DeleteNode { snapshot } => {
                 remove_child(state, snapshot.parent, snapshot.root_id);
                 for node in &snapshot.nodes {
@@ -461,6 +531,27 @@ impl WorkspaceCommand {
                 ..
             } => {
                 move_node(state, *node_id, *new_parent, *old_parent, *old_index);
+            }
+            Self::GroupNodesInFolder {
+                folder_id,
+                target_id,
+                target_parent,
+                target_index,
+                dragged_id,
+                dragged_parent,
+                dragged_index,
+                ..
+            } => {
+                group_nodes_in_folder_revert(
+                    state,
+                    *folder_id,
+                    *target_id,
+                    *target_parent,
+                    *target_index,
+                    *dragged_id,
+                    *dragged_parent,
+                    *dragged_index,
+                );
             }
             Self::DeleteNode { snapshot } => {
                 restore_subtree(state, snapshot);
@@ -673,6 +764,88 @@ fn move_node(
     }
     insert_child(state, new_parent, new_index, node_id);
     true
+}
+
+fn group_nodes_in_folder_apply(
+    state: &mut WorkspaceState,
+    folder_id: NodeId,
+    folder_name: &str,
+    target_id: NodeId,
+    target_parent: Option<NodeId>,
+    dragged_id: NodeId,
+    dragged_parent: Option<NodeId>,
+) -> bool {
+    if dragged_id == target_id
+        || !state.nodes.contains_key(&target_id)
+        || !state.nodes.contains_key(&dragged_id)
+        || state.is_descendant(target_id, dragged_id)
+        || state.is_descendant(dragged_id, target_id)
+    {
+        return false;
+    }
+
+    remove_child(state, dragged_parent, dragged_id);
+    let Some(pos) = state
+        .children_of(target_parent)
+        .iter()
+        .position(|&id| id == target_id)
+    else {
+        return false;
+    };
+    remove_child(state, target_parent, target_id);
+
+    state.nodes.insert(
+        folder_id,
+        TreeNode {
+            id: folder_id,
+            parent: target_parent,
+            kind: TreeNodeKind::Folder(Folder {
+                id: folder_id,
+                name: folder_name.to_owned(),
+                visible: true,
+                expanded: true,
+                children: vec![target_id, dragged_id],
+            }),
+        },
+    );
+    if let Some(target_node) = state.nodes.get_mut(&target_id) {
+        target_node.parent = Some(folder_id);
+    }
+    if let Some(dragged_node) = state.nodes.get_mut(&dragged_id) {
+        dragged_node.parent = Some(folder_id);
+    }
+    insert_child(state, target_parent, pos, folder_id);
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_nodes_in_folder_revert(
+    state: &mut WorkspaceState,
+    folder_id: NodeId,
+    target_id: NodeId,
+    target_parent: Option<NodeId>,
+    target_index: usize,
+    dragged_id: NodeId,
+    dragged_parent: Option<NodeId>,
+    dragged_index: usize,
+) {
+    remove_child(state, target_parent, folder_id);
+    state.nodes.remove(&folder_id);
+
+    if let Some(target_node) = state.nodes.get_mut(&target_id) {
+        target_node.parent = target_parent;
+    }
+    if let Some(dragged_node) = state.nodes.get_mut(&dragged_id) {
+        dragged_node.parent = dragged_parent;
+    }
+
+    if target_parent == dragged_parent && dragged_index < target_index {
+        insert_child(state, dragged_parent, dragged_index, dragged_id);
+        insert_child(state, target_parent, target_index, target_id);
+    } else {
+        insert_child(state, target_parent, target_index, target_id);
+        insert_child(state, dragged_parent, dragged_index, dragged_id);
+    }
 }
 
 fn create_folder(
