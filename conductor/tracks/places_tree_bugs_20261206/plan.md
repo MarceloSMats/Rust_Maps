@@ -35,8 +35,8 @@
   - [x] Refatorar `draw_tree_node` em `crates/rm_app/src/places_panel.rs` para suportar arraste pela linha inteira preservando clique, duplo-clique, checkbox e caret; renderizar linha guia horizontal nas zonas Antes/Depois e destaque de borda/fundo na zona central; integrar `WorkspaceCommand::GroupNodesInFolder` ao soltar no centro de outra camada; adicionar eventuais strings PT-BR em `crates/rm_app/src/strings.rs`.
   - [x] Refatorar funções auxiliares mantendo conformidade com `clippy::pedantic` (`too_many_lines`, `too_many_arguments`) e verificar que todos os testes passam (`cargo test -p rm_app`).
 
-- [ ] Task: Verificação final do workspace e orçamento de release
-  - [ ] Executar suíte completa de portões de qualidade: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `scripts/verify-release-budget.ps1 -SkipBuild`.
-  - [ ] Conferir atendimento integral de todos os critérios de aceite da `spec.md`.
+- [x] Task: Verificação final do workspace e orçamento de release (f6fc3c0)
+  - [x] Executar suíte completa de portões de qualidade: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `scripts/verify-release-budget.ps1 -SkipBuild`.
+  - [x] Conferir atendimento integral de todos os critérios de aceite da `spec.md`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
