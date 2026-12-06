@@ -30,10 +30,10 @@
 
 ## Fase 3: Drag-and-Drop Fluido e Criação de Pasta por Agrupamento (`rm_app`)
 
-- [ ] Task: Implementar arraste pela linha inteira, 3 zonas de soltura com feedback visual e agrupamento em pasta
-  - [ ] Escrever testes unitários e headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` cobrindo: classificação das zonas verticais (25% superior = Antes, 50% central = Dentro/Agrupar, 25% inferior = Depois), prevenção de ciclos (próprio nó e descendentes), ajuste de índice ao mover para baixo no mesmo pai, soltura no centro de pasta (move para dentro e expande), soltura no centro de camada (dispara `GroupNodesInFolder`, seleciona a nova pasta e inicia renomeação inline) e soltura no cabeçalho **Meus Lugares** (move para raiz).
-  - [ ] Refatorar `draw_tree_node` em `crates/rm_app/src/places_panel.rs` para suportar arraste pela linha inteira preservando clique, duplo-clique, checkbox e caret; renderizar linha guia horizontal nas zonas Antes/Depois e destaque de borda/fundo na zona central; integrar `WorkspaceCommand::GroupNodesInFolder` ao soltar no centro de outra camada; adicionar eventuais strings PT-BR em `crates/rm_app/src/strings.rs`.
-  - [ ] Refatorar funções auxiliares mantendo conformidade com `clippy::pedantic` (`too_many_lines`, `too_many_arguments`) e verificar que todos os testes passam (`cargo test -p rm_app`).
+- [x] Task: Implementar arraste pela linha inteira, 3 zonas de soltura com feedback visual e agrupamento em pasta (f6fc3c0)
+  - [x] Escrever testes unitários e headless com `egui::Context` (Red) em `crates/rm_app/src/places_panel.rs` cobrindo: classificação das zonas verticais (25% superior = Antes, 50% central = Dentro/Agrupar, 25% inferior = Depois), prevenção de ciclos (próprio nó e descendentes), ajuste de índice ao mover para baixo no mesmo pai, soltura no centro de pasta (move para dentro e expande), soltura no centro de camada (dispara `GroupNodesInFolder`, seleciona a nova pasta e inicia renomeação inline) e soltura no cabeçalho **Meus Lugares** (move para raiz).
+  - [x] Refatorar `draw_tree_node` em `crates/rm_app/src/places_panel.rs` para suportar arraste pela linha inteira preservando clique, duplo-clique, checkbox e caret; renderizar linha guia horizontal nas zonas Antes/Depois e destaque de borda/fundo na zona central; integrar `WorkspaceCommand::GroupNodesInFolder` ao soltar no centro de outra camada; adicionar eventuais strings PT-BR em `crates/rm_app/src/strings.rs`.
+  - [x] Refatorar funções auxiliares mantendo conformidade com `clippy::pedantic` (`too_many_lines`, `too_many_arguments`) e verificar que todos os testes passam (`cargo test -p rm_app`).
 
 - [ ] Task: Verificação final do workspace e orçamento de release
   - [ ] Executar suíte completa de portões de qualidade: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `scripts/verify-release-budget.ps1 -SkipBuild`.
