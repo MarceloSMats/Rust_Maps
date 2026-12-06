@@ -1,6 +1,6 @@
 # Plano de Implementação — Correção de Exclusão, Renomeação e Drag-and-Drop em "Meus Lugares"
 
-## Fase 1: Comandos de Árvore e Agrupamento Atômico (`rm_core`)
+## Fase 1: Comandos de Árvore e Agrupamento Atômico (`rm_core`) [checkpoint: 9f54b40]
 
 - [x] Task: Implementar comando atômico `GroupNodesInFolder` em `rm_core` (b4728d7)
   - [x] Escrever testes unitários (Red) em `crates/rm_core/src/command.rs` cobrindo: agrupar duas camadas na raiz, agrupar nós de pais diferentes, preservação da ordem `[alvo, arrastado]`, desfazer/refazer (`Ctrl+Z`/`Ctrl+Y`) restaurando pais e índices originais exatos, e rejeição de ciclo (autoagrupamento ou descendente).
@@ -12,7 +12,7 @@
   - [x] Ajustar helpers de cálculo de índice/movimentação e garantir `history.mark_dirty()` / revisão consistente para autosave em `meus_lugares.gpkg`.
   - [x] Verificar passagem completa de `cargo test -p rm_core -p rm_store`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 2: Correção de Exclusão e Renomeação no Painel "Meus Lugares" (`rm_app`)
 
