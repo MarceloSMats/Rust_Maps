@@ -2177,16 +2177,31 @@ impl RustMapsApp {
                             );
                         }
                         ui.separator();
-                        let coord_text = self.viewport.cursor_lonlat.map_or_else(
-                            || strings::STATUS_NO_COORD.to_owned(),
-                            |ll| format_lonlat(ll, self.settings.coord_format),
-                        );
-                        ui.label(
-                            RichText::new(coord_text)
-                                .monospace()
-                                .small()
-                                .color(palette.text),
-                        );
+                        let display_coord = self
+                            .viewport
+                            .cursor_lonlat
+                            .unwrap_or(self.viewport.camera.center);
+                        let coord_text = format_lonlat(display_coord, self.settings.coord_format);
+                        let coord_resp = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(coord_text)
+                                        .monospace()
+                                        .small()
+                                        .color(palette.text),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(format!(
+                                "{}: {}\n{}",
+                                strings::SETTINGS_COORD_FORMAT,
+                                self.settings.coord_format.label(),
+                                strings::STATUS_COORD_CLICK_HINT
+                            ));
+                        if coord_resp.clicked() {
+                            self.settings.coord_format = self.settings.coord_format.next();
+                        }
                     });
                 });
             });
@@ -4398,5 +4413,106 @@ mod tests {
         // Fecha o quadro.
         app.style_panel.close();
         assert!(!app.style_panel.is_open());
+    }
+
+    #[test]
+    fn barra_status_alterna_formato_coordenadas_gd_gms_utm_e_popup_utm_headless() {
+        fn find_text_center(
+            shapes: &[egui::epaint::ClippedShape],
+            needle: &str,
+        ) -> Option<egui::Pos2> {
+            fn walk(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(ts) if ts.galley.text().contains(needle) => {
+                        Some(ts.pos + ts.galley.size() * 0.5)
+                    }
+                    egui::Shape::Vec(children) => children.iter().find_map(|s| walk(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|cs| walk(&cs.shape, needle))
+        }
+
+        fn run_frame(
+            ctx: &egui::Context,
+            app: &mut RustMapsApp,
+            events: Vec<egui::Event>,
+        ) -> Vec<egui::epaint::ClippedShape> {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1280.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| app.draw_ui(ui));
+            out.textures_delta.clear();
+            out.shapes
+        }
+
+        fn click_pos(
+            ctx: &egui::Context,
+            app: &mut RustMapsApp,
+            pos: egui::Pos2,
+        ) -> Vec<egui::epaint::ClippedShape> {
+            run_frame(
+                ctx,
+                app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            run_frame(
+                ctx,
+                app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            run_frame(ctx, app, Vec::new())
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        let sp = LonLat::new(-46.633_308, -23.550_520);
+        app.viewport.camera.center = sp;
+        app.viewport.cursor_lonlat = Some(sp);
+        app.settings.coord_format = CoordFormat::DecimalDegrees;
+
+        let shapes1 = run_frame(&ctx, &mut app, Vec::new());
+        let pos_dd = find_text_center(&shapes1, "-23.550520, -46.633308").expect("GD na barra");
+        let shapes2 = click_pos(&ctx, &mut app, pos_dd);
+        assert_eq!(app.settings.coord_format, CoordFormat::Dms);
+
+        let pos_dms = find_text_center(&shapes2, "23°33'01.87\"").expect("GMS na barra");
+        let shapes3 = click_pos(&ctx, &mut app, pos_dms);
+        assert_eq!(app.settings.coord_format, CoordFormat::Utm);
+
+        let pos_utm = find_text_center(&shapes3, "23S").expect("UTM na barra");
+        click_pos(&ctx, &mut app, pos_utm);
+        assert_eq!(app.settings.coord_format, CoordFormat::DecimalDegrees);
+
+        // Valida popup de clique direito e configurações com formato UTM ativo.
+        app.settings.coord_format = CoordFormat::Utm;
+        app.coord_popup = Some(CoordPopup {
+            screen_pos: egui::pos2(300.0, 300.0),
+            lonlat: sp,
+            name_buf: String::new(),
+            creating: false,
+        });
+        app.show_settings_window = true;
+        let shapes_utm = run_frame(&ctx, &mut app, Vec::new());
+        assert!(find_text_center(&shapes_utm, "23S").is_some());
+        assert_eq!(CoordFormat::ALL.len(), 3);
     }
 }

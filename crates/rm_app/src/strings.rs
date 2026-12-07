@@ -155,7 +155,8 @@ pub const STATUS_OFFLINE_AUTO: &str = "Offline (sem rede)";
 pub const STATUS_RETRY_ONLINE: &str = "Tentar reconectar";
 pub const STATUS_CACHE: &str = "Cache";
 pub const STATUS_READY: &str = "Pronto";
-pub const STATUS_NO_COORD: &str = "—";
+pub const STATUS_COORD_CLICK_HINT: &str =
+    "Formato de coordenadas — clique para alternar (GD / GMS / UTM)";
 pub const STATUS_BEARING: &str = "Norte";
 
 // Configurações
