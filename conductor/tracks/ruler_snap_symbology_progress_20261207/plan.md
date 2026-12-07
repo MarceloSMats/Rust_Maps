@@ -23,7 +23,7 @@
 
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
-## Fase 2: Interface (`rm_app`), Testes Headless e Orçamento de Release
+## Fase 2: Interface (`rm_app`), Testes Headless e Orçamento de Release [checkpoint: 6ba950d]
 
 - [x] Task: Incluir toggles por legenda na simbologia (`symbology_ui.rs`) e filtrar rótulos (`labels.rs`) (6ba950d)
   - [x] Escrever testes headless em `rm_app` validando alternância de toggle em simbologia Categorizada e Graduada (com Undo/Redo e marcação de `dirty`) e supressão de rótulos para feições de classes ocultas.
@@ -44,4 +44,4 @@
   - [x] Executar `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `powershell -ExecutionPolicy Bypass -File .\scripts\verify-release-budget.ps1 -SkipBuild`.
   - [x] Conferir atendimento integral de todos os critérios de aceite da `spec.md`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
