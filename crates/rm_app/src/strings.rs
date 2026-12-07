@@ -255,7 +255,6 @@ pub const MENU_TOOLS_CIRCLE: &str = "Adicionar círculo geodésico (C)";
 pub const MENU_TOOLS_WAYBACK: &str = "Imagens históricas Wayback (H)";
 pub const MENU_TOOLS_TABLE: &str = "Tabela de atributos (T)";
 
-pub const DRAW_DEFAULT_LAYER: &str = "Desenhos";
 pub const DRAW_PLACEMARK_DEFAULT: &str = "Marcador";
 pub const DRAW_PATH_DEFAULT: &str = "Caminho";
 pub const DRAW_POLYGON_DEFAULT: &str = "Polígono";

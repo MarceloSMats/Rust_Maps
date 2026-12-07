@@ -1159,62 +1159,90 @@ fn next_feature_num(workspace: &WorkspaceState) -> usize {
         + 1
 }
 
-fn resolve_or_create_target_layer(
-    workspace: &mut WorkspaceState,
-    history: &mut CommandHistory,
-    places: &mut PlacesPanelState,
-) -> LayerId {
-    if let Some((lid, _)) = places.selected_features.first()
-        && workspace.layers.contains_key(lid)
-    {
-        return *lid;
-    }
-    if let Some(nid) = places.selected_node
-        && let Some(node) = workspace.nodes.get(&nid)
-        && let TreeNodeKind::Layer(lid) = node.kind
-        && workspace.layers.contains_key(&lid)
-    {
-        return lid;
-    }
-    if let Some((&lid, _)) = workspace
-        .layers
-        .iter()
-        .find(|(_, l)| l.name == strings::DRAW_DEFAULT_LAYER)
-    {
-        return lid;
-    }
-
-    let node_id = NodeId::new();
-    let style = rm_core::LayerStyle::preset_for_index(workspace.layers.len());
-    let layer = VectorLayer::new_empty(strings::DRAW_DEFAULT_LAYER, style);
-    let layer_id = layer.id;
-    let index = workspace.root_children.len();
-    history.execute(
-        WorkspaceCommand::CreateLayer {
-            node_id,
-            parent: None,
-            index,
-            layer,
-        },
-        workspace,
-    );
-    places.selected_node = Some(node_id);
-    layer_id
-}
-
+/// Salva uma nova feição criando uma nova camada dedicada com o nome do elemento:
+/// - se uma pasta estiver selecionada, insere a camada dentro dela;
+/// - se uma camada estiver selecionada, agrupa ambas em uma nova pasta e inicia renomeação;
+/// - se nada estiver selecionado, insere na raiz de "Meus Lugares".
 pub(crate) fn commit_new_feature(
     feature: Feature,
     workspace: &mut WorkspaceState,
     history: &mut CommandHistory,
     places: &mut PlacesPanelState,
 ) {
-    let layer_id = resolve_or_create_target_layer(workspace, history, places);
+    let layer_name = {
+        let trimmed = feature.name.trim();
+        if trimmed.is_empty() {
+            strings::PLACES_DEFAULT_LAYER
+        } else {
+            trimmed
+        }
+    };
+    let style = rm_core::LayerStyle::preset_for_index(workspace.layers.len());
+    let mut layer = VectorLayer::new_empty(layer_name, style);
+    let layer_id = layer.id;
     let fid = feature.id;
-    history.execute(
-        WorkspaceCommand::AddFeature { layer_id, feature },
-        workspace,
-    );
-    places.selected_features = vec![(layer_id, fid)];
+    layer.features.push(feature);
+    let new_node_id = NodeId::new();
+
+    let selected = places
+        .selected_node
+        .and_then(|nid| workspace.nodes.get(&nid).map(|n| (nid, &n.kind)));
+
+    match selected {
+        Some((folder_id, TreeNodeKind::Folder(folder))) => {
+            let index = folder.children.len();
+            if history.execute(
+                WorkspaceCommand::CreateLayer {
+                    node_id: new_node_id,
+                    parent: Some(folder_id),
+                    index,
+                    layer,
+                },
+                workspace,
+            ) {
+                if let Some(rm_core::TreeNode {
+                    kind: TreeNodeKind::Folder(folder_mut),
+                    ..
+                }) = workspace.nodes.get_mut(&folder_id)
+                {
+                    folder_mut.expanded = true;
+                }
+                places.selected_node = Some(folder_id);
+                places.selected_features = vec![(layer_id, fid)];
+            }
+        }
+        Some((target_layer_node_id, TreeNodeKind::Layer(_))) => {
+            let folder_id = NodeId::new();
+            if let Some(cmd) = WorkspaceCommand::group_new_layer_in_folder(
+                workspace,
+                target_layer_node_id,
+                folder_id,
+                strings::PLACES_DEFAULT_FOLDER,
+                new_node_id,
+                layer,
+            ) && history.execute(cmd, workspace)
+            {
+                places.selected_node = Some(folder_id);
+                places.start_rename(folder_id, workspace);
+                places.selected_features = vec![(layer_id, fid)];
+            }
+        }
+        None => {
+            let index = workspace.root_children.len();
+            if history.execute(
+                WorkspaceCommand::CreateLayer {
+                    node_id: new_node_id,
+                    parent: None,
+                    index,
+                    layer,
+                },
+                workspace,
+            ) {
+                places.selected_node = Some(new_node_id);
+                places.selected_features = vec![(layer_id, fid)];
+            }
+        }
+    }
 }
 
 fn create_point_feature(ll: LonLat, index: usize) -> Feature {
@@ -2413,5 +2441,269 @@ mod tests {
             snap_circles >= 3,
             "esperava indicador visual com 3 círculos sobre o vértice aderido, encontrou {snap_circles}"
         );
+    }
+
+    #[test]
+    fn salvar_com_pasta_selecionada_cria_nova_camada_na_pasta_e_mantem_selecao() {
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+        let mut places = PlacesPanelState::default();
+
+        let folder_id = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: folder_id,
+                parent: None,
+                index: 0,
+                name: "Minha Fazenda".to_owned(),
+            },
+            &mut workspace,
+        ));
+        if let Some(rm_core::TreeNode {
+            kind: TreeNodeKind::Folder(folder),
+            ..
+        }) = workspace.nodes.get_mut(&folder_id)
+        {
+            folder.expanded = false;
+        }
+        places.selected_node = Some(folder_id);
+
+        let p0 = LonLat::new(-47.90, -15.80);
+        let p1 = LonLat::new(-47.89, -15.80);
+        let p2 = LonLat::new(-47.89, -15.81);
+        let mut tools = ToolsState {
+            ruler_mode: RulerMode::Line,
+            ruler_points: vec![p0, p1],
+            ..Default::default()
+        };
+        tools.save_ruler_to_places(
+            AlqueireKind::Paulista,
+            &mut workspace,
+            &mut history,
+            &mut places,
+        );
+
+        tools.ruler_mode = RulerMode::Polygon;
+        tools.ruler_points = vec![p0, p1, p2];
+        tools.save_ruler_to_places(
+            AlqueireKind::Paulista,
+            &mut workspace,
+            &mut history,
+            &mut places,
+        );
+
+        tools.ruler_mode = RulerMode::Circle;
+        tools.ruler_circle_center = Some(p0);
+        tools.ruler_circle_radius_m = 500.0;
+        tools.save_ruler_to_places(
+            AlqueireKind::Paulista,
+            &mut workspace,
+            &mut history,
+            &mut places,
+        );
+
+        tools.draft_points = vec![p0, p1, p2];
+        tools.commit_poly_draft(true, &mut workspace, &mut history, &mut places);
+        tools.draft_points = vec![p0, p2];
+        tools.commit_poly_draft(false, &mut workspace, &mut history, &mut places);
+
+        commit_new_feature(
+            create_circle_feature(p0, 250.0, 6),
+            &mut workspace,
+            &mut history,
+            &mut places,
+        );
+        commit_new_feature(
+            create_point_feature(p1, 7),
+            &mut workspace,
+            &mut history,
+            &mut places,
+        );
+
+        assert_eq!(places.selected_node, Some(folder_id));
+        assert_eq!(workspace.root_children, vec![folder_id]);
+        let children = workspace.children_of(Some(folder_id)).to_vec();
+        assert_eq!(children.len(), 7);
+        match &workspace.nodes[&folder_id].kind {
+            TreeNodeKind::Folder(folder) => assert!(folder.expanded),
+            TreeNodeKind::Layer(_) => panic!("esperava pasta"),
+        }
+
+        let expected_names = [
+            "Medição Linha 1",
+            "Medição Área 2",
+            "Medição Círculo 3",
+            "Polígono 4",
+            "Caminho 5",
+            "Círculo 6",
+            "Marcador 7",
+        ];
+        for (child_id, expected_name) in children.iter().zip(expected_names.iter()) {
+            let lid = workspace.nodes[child_id].kind.as_layer().expect("camada");
+            let layer = &workspace.layers[&lid];
+            assert_eq!(layer.name, *expected_name);
+            assert_eq!(layer.features.len(), 1);
+            assert_eq!(layer.features[0].name, *expected_name);
+        }
+
+        assert!(history.undo(&mut workspace));
+        assert_eq!(workspace.children_of(Some(folder_id)).len(), 6);
+        assert!(history.redo(&mut workspace));
+        assert_eq!(workspace.children_of(Some(folder_id)).len(), 7);
+    }
+
+    #[test]
+    fn salvar_com_camada_selecionada_agrupa_em_nova_pasta_e_inicia_renomeacao() {
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+        let mut places = PlacesPanelState::default();
+
+        let l1_node = NodeId::new();
+        let l1 = VectorLayer::new_empty("Camada Base", LayerStyle::preset_for_index(0));
+        assert!(history.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id: l1_node,
+                parent: None,
+                index: 0,
+                layer: l1,
+            },
+            &mut workspace,
+        ));
+        places.selected_node = Some(l1_node);
+
+        let tools = ToolsState {
+            ruler_mode: RulerMode::Polygon,
+            ruler_points: vec![
+                LonLat::new(-47.90, -15.80),
+                LonLat::new(-47.89, -15.80),
+                LonLat::new(-47.89, -15.81),
+            ],
+            ..Default::default()
+        };
+        tools.save_ruler_to_places(
+            AlqueireKind::Paulista,
+            &mut workspace,
+            &mut history,
+            &mut places,
+        );
+
+        assert_eq!(workspace.root_children.len(), 1);
+        let folder_id = workspace.root_children[0];
+        assert_ne!(folder_id, l1_node);
+        assert_eq!(places.selected_node, Some(folder_id));
+        assert_eq!(places.renaming_node, Some(folder_id));
+        assert_eq!(places.rename_buffer, strings::PLACES_DEFAULT_FOLDER);
+
+        match &workspace.nodes[&folder_id].kind {
+            TreeNodeKind::Folder(folder) => {
+                assert!(folder.expanded);
+                assert_eq!(folder.name, strings::PLACES_DEFAULT_FOLDER);
+                assert_eq!(folder.children.len(), 2);
+                assert_eq!(folder.children[0], l1_node);
+                let new_lid = workspace.nodes[&folder.children[1]]
+                    .kind
+                    .as_layer()
+                    .expect("nova camada");
+                let new_layer = &workspace.layers[&new_lid];
+                assert_eq!(new_layer.name, "Medição Área 1");
+                assert_eq!(new_layer.features.len(), 1);
+                assert_eq!(
+                    places.selected_features,
+                    vec![(new_lid, new_layer.features[0].id)]
+                );
+            }
+            TreeNodeKind::Layer(_) => panic!("esperava pasta agrupadora"),
+        }
+
+        assert!(history.undo(&mut workspace));
+        assert_eq!(workspace.root_children, vec![l1_node]);
+        assert_eq!(workspace.nodes[&l1_node].parent, None);
+        assert_eq!(workspace.layers.len(), 1);
+
+        assert!(history.redo(&mut workspace));
+        assert_eq!(workspace.root_children, vec![folder_id]);
+        assert_eq!(workspace.children_of(Some(folder_id)).len(), 2);
+    }
+
+    #[test]
+    fn salvar_com_camada_aninhada_selecionada_agrupa_na_pasta_pai() {
+        let mut ws2 = WorkspaceState::default();
+        let mut hist2 = CommandHistory::default();
+        let mut places2 = PlacesPanelState::default();
+        let parent_folder = NodeId::new();
+        assert!(hist2.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: parent_folder,
+                parent: None,
+                index: 0,
+                name: "Pasta Pai".to_owned(),
+            },
+            &mut ws2,
+        ));
+        let l2_node = NodeId::new();
+        let l2 = VectorLayer::new_empty("Camada Filha", LayerStyle::preset_for_index(0));
+        assert!(hist2.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id: l2_node,
+                parent: Some(parent_folder),
+                index: 0,
+                layer: l2,
+            },
+            &mut ws2,
+        ));
+        places2.selected_node = Some(l2_node);
+
+        let mut tools2 = ToolsState {
+            draft_points: vec![
+                LonLat::new(-47.90, -15.80),
+                LonLat::new(-47.89, -15.80),
+                LonLat::new(-47.89, -15.81),
+            ],
+            ..Default::default()
+        };
+        tools2.commit_poly_draft(true, &mut ws2, &mut hist2, &mut places2);
+
+        let parent_children = ws2.children_of(Some(parent_folder)).to_vec();
+        assert_eq!(parent_children.len(), 1);
+        let sub_folder_id = parent_children[0];
+        let sub_children = ws2.children_of(Some(sub_folder_id)).to_vec();
+        assert_eq!(sub_children.len(), 2);
+        assert_eq!(sub_children[0], l2_node);
+
+        assert!(hist2.undo(&mut ws2));
+        assert_eq!(ws2.children_of(Some(parent_folder)), &[l2_node]);
+        assert!(hist2.redo(&mut ws2));
+        assert_eq!(ws2.children_of(Some(parent_folder)), &[sub_folder_id]);
+    }
+
+    #[test]
+    fn salvar_sem_selecao_cria_nova_camada_na_raiz() {
+        let mut workspace = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+        let mut places = PlacesPanelState::default();
+
+        let mut tools = ToolsState {
+            draft_points: vec![
+                LonLat::new(-47.90, -15.80),
+                LonLat::new(-47.89, -15.80),
+                LonLat::new(-47.89, -15.81),
+            ],
+            ..Default::default()
+        };
+        tools.commit_poly_draft(true, &mut workspace, &mut history, &mut places);
+
+        assert_eq!(workspace.root_children.len(), 1);
+        let new_node_id = workspace.root_children[0];
+        assert_eq!(places.selected_node, Some(new_node_id));
+        let lid = workspace.nodes[&new_node_id]
+            .kind
+            .as_layer()
+            .expect("camada na raiz");
+        assert_eq!(workspace.layers[&lid].name, "Polígono 1");
+        assert_eq!(workspace.layers[&lid].features.len(), 1);
+
+        assert!(history.undo(&mut workspace));
+        assert_eq!(workspace.root_children, [] as [NodeId; 0]);
+        assert!(workspace.layers.is_empty());
     }
 }
