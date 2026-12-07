@@ -7,10 +7,10 @@
   - [x] Implementar a variante `CoordFormat::Utm`, `CoordFormat::ALL`, `CoordFormat::label()`, `CoordFormat::next()` e a projeção Transversa de Mercator WGS 84 direta (sem alocação de `Proj` por chamada) em `crates/rm_crs/src/format.rs`.
   - [x] Refatorar e confirmar passagem de `cargo test -p rm_crs` e `cargo clippy -p rm_crs --all-targets -- -D warnings`.
 
-- [ ] Task: Validar roundtrip UTM na busca (`parse_coord.rs`) e renderização na exportação cartográfica (`rm_export`)
-  - [ ] Escrever testes unitários (Red/Verificação) em `crates/rm_app/src/parse_coord.rs` (garantindo que a saída de `format_lonlat(ll, CoordFormat::Utm)` seja reinterpretada por `parse_coord_query` com precisão `< 1e-4°`) e em `crates/rm_export/src/lib.rs` (garantindo que o layout cartográfico renderize com `CoordFormat::Utm` sem pânico).
-  - [ ] Ajustar `parse_coord.rs` ou `rm_export/src/layout.rs` se necessário para suportar o formato UTM gerado com fidelidade total.
-  - [ ] Verificar `cargo test -p rm_crs -p rm_export -p rm_app parse_coord`.
+- [x] Task: Validar roundtrip UTM na busca (`parse_coord.rs`) e renderização na exportação cartográfica (`rm_export`) (5510894)
+  - [x] Escrever testes unitários (Red/Verificação) em `crates/rm_app/src/parse_coord.rs` (garantindo que a saída de `format_lonlat(ll, CoordFormat::Utm)` seja reinterpretada por `parse_coord_query` com precisão `< 1e-4°`) e em `crates/rm_export/src/lib.rs` (garantindo que o layout cartográfico renderize com `CoordFormat::Utm` sem pânico).
+  - [x] Ajustar `parse_coord.rs` ou `rm_export/src/layout.rs` se necessário para suportar o formato UTM gerado com fidelidade total.
+  - [x] Verificar `cargo test -p rm_crs -p rm_export -p rm_app parse_coord`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
