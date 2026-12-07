@@ -23,11 +23,22 @@
 - **Qualidade de código**: o workspace aplica `clippy::pedantic` com `-D warnings` (atenção a `doc_markdown`, `similar_names`, `too_many_lines`, `assigning_clones`).
 
 ## Checklist de Verificação ao Concluir uma Fase
-1. `. .\activate.ps1; cargo fmt --all -- --check` → 0 diferenças.
-2. `. .\activate.ps1; cargo clippy --workspace --all-targets -- -D warnings` → 0 avisos/erros.
-3. `. .\activate.ps1; cargo test --workspace` → 0 falhas.
-4. `. .\activate.ps1; cargo build --release` → `target\release\rustmaps.exe` < 30 MB.
-5. Teste de inicialização (`windows_subsystem = "windows"` exige pipe para aguardar conclusão):
+
+### Versionamento do Aplicativo (Obrigatório)
+- Ao concluir uma entrega, correção ou trilha de trabalho, **sempre** incremente a versão SemVer em `[workspace.package] version` no `Cargo.toml`:
+  - **PATCH (`X.Y.Z+1`)**: correções de bugs, ajustes internos ou melhorias incrementais.
+  - **MINOR (`X.Y+1.0`)**: novas funcionalidades compatíveis com versões anteriores.
+  - **MAJOR (`X+1.0.0`)**: somente quando solicitado explicitamente ou em mudanças incompatíveis.
+- Mantenha `wix/main.wxs` (`Version="X.Y.Z"`) sincronizado com a mesma versão do `Cargo.toml`.
+- Após atualizar `Cargo.toml`, execute `. .\activate.ps1; cargo update --workspace --offline` para sincronizar o `Cargo.lock` antes de rodar `--locked` ou `cargo build --release`.
+
+### Portões de Qualidade e Release
+1. Incrementar e sincronizar a versão do aplicativo (`Cargo.toml`, `wix/main.wxs` e `Cargo.lock` via `cargo update --workspace --offline`).
+2. `. .\activate.ps1; cargo fmt --all -- --check` → 0 diferenças.
+3. `. .\activate.ps1; cargo clippy --workspace --all-targets -- -D warnings` → 0 avisos/erros.
+4. `. .\activate.ps1; cargo test --workspace` → 0 falhas.
+5. `. .\activate.ps1; cargo build --release --locked` → `target\release\rustmaps.exe` < 30 MB.
+6. Teste de inicialização (`windows_subsystem = "windows"` exige pipe para aguardar conclusão):
    ```powershell
    $t = Measure-Command { & ".\target\release\rustmaps.exe" --self-test | Out-Null }
    ```
