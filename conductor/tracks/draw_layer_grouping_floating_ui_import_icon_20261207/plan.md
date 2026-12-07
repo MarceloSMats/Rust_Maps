@@ -7,14 +7,14 @@
   - [x] Implementar o variante `WorkspaceCommand::GroupNewLayerInFolder`, construtor `WorkspaceCommand::group_new_layer_in_folder`, `apply` e `revert` em `crates/rm_core/src/command.rs`.
   - [x] Validar com `. .\activate.ps1; cargo test -p rm_core`.
 
-- [ ] Task: Atualizar salvamento de desenhos e medições em `crates/rm_app/src/draw_tools.rs`
-  - [ ] Escrever testes unitários/headless em `crates/rm_app/src/draw_tools.rs` cobrindo:
+- [x] Task: Atualizar salvamento de desenhos e medições em `crates/rm_app/src/draw_tools.rs` (c05d60d)
+  - [x] Escrever testes unitários/headless em `crates/rm_app/src/draw_tools.rs` cobrindo:
     - pasta selecionada → cria nova camada com nome igual ao elemento dentro da pasta selecionada (expandida), mantendo a pasta selecionada para salvamentos subsequentes (testar Régua Linha/Polígono/Círculo e ferramentas Polígono/Caminho/Círculo/Marcador);
     - camada selecionada (na raiz e aninhada) → cria pasta atomicamente contendo `[camada_selecionada, nova_camada]`, seleciona a pasta e ativa renomeação inline (`renaming_node == Some(folder_id)`);
     - nenhum nó selecionado → cria nova camada na raiz de "Meus Lugares";
     - `Ctrl+Z` / `Ctrl+Y` desfaz e refaz em 1 passo tanto o salvamento em pasta/raiz quanto o agrupamento em nova pasta.
-  - [ ] Atualizar `commit_new_feature` (substituindo `resolve_or_create_target_layer`) para criar nova `VectorLayer` com nome do elemento e rotear conforme `places.selected_node` (`Folder` → `CreateLayer` na pasta; `Layer` → `GroupNewLayerInFolder` + `start_rename`; `None` → `CreateLayer` na raiz), removendo referências obsoletas a `DRAW_DEFAULT_LAYER` (e a constante não usada em `strings.rs`, se aplicável).
-  - [ ] Validar com `. .\activate.ps1; cargo test -p rm_app`.
+  - [x] Atualizar `commit_new_feature` (substituindo `resolve_or_create_target_layer`) para criar nova `VectorLayer` com nome do elemento e rotear conforme `places.selected_node` (`Folder` → `CreateLayer` na pasta; `Layer` → `GroupNewLayerInFolder` + `start_rename`; `None` → `CreateLayer` na raiz), removendo referências obsoletas a `DRAW_DEFAULT_LAYER` (e a constante não usada em `strings.rs`, se aplicável).
+  - [x] Validar com `. .\activate.ps1; cargo test -p rm_app`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
