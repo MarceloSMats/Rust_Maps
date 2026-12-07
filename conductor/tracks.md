@@ -13,5 +13,5 @@
 
 ---
 
-- [ ] **Track: Salvamento de desenhos/régua como nova camada ou agrupamento em pasta, cor diferenciada de quadros flutuantes e ícone de Importar**
+- [~] **Track: Salvamento de desenhos/régua como nova camada ou agrupamento em pasta, cor diferenciada de quadros flutuantes e ícone de Importar**
   *Link: [./tracks/draw_layer_grouping_floating_ui_import_icon_20261207/index.md](./tracks/draw_layer_grouping_floating_ui_import_icon_20261207/index.md)*
