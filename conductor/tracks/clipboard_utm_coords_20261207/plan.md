@@ -21,10 +21,10 @@
   - [x] Adicionar `"clipboard"` às features de `eframe` no `Cargo.toml` da raiz do workspace e verificar offline com `cargo tree -p rm_app -e features -i egui-winit` que `egui-winit feature "clipboard"` e `arboard` estão ativos sem alterar `Cargo.lock` nem introduzir dependências não licenciadas.
   - [x] Executar `cargo check --workspace --all-targets` e `cargo test -p rm_app`.
 
-- [ ] Task: Adicionar alternância rápida `GD → GMS → UTM` na barra de status e testes headless (`rm_app`)
-  - [ ] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/app.rs` validando: exibição da coordenada em UTM na barra de status, clique na coordenada da barra de status ciclando `DecimalDegrees → Dms → Utm → DecimalDegrees`, exibição/cópia em UTM no popup de clique direito e presença das 3 opções em Preferências (`CoordFormat::ALL`).
-  - [ ] Adicionar string de dica/tooltip PT-BR em `crates/rm_app/src/strings.rs` (ex.: `STATUS_COORD_CLICK_HINT`) e atualizar `draw_status_bar` em `crates/rm_app/src/app.rs` para tornar o rótulo de coordenada clicável (com cursor apontador e tooltip) alternando `self.settings.coord_format = self.settings.coord_format.next()`.
-  - [ ] Refatorar e verificar passagem de `cargo test -p rm_app`.
+- [x] Task: Adicionar alternância rápida `GD → GMS → UTM` na barra de status e testes headless (`rm_app`) (98147ec)
+  - [x] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/app.rs` validando: exibição da coordenada em UTM na barra de status, clique na coordenada da barra de status ciclando `DecimalDegrees → Dms → Utm → DecimalDegrees`, exibição/cópia em UTM no popup de clique direito e presença das 3 opções em Preferências (`CoordFormat::ALL`).
+  - [x] Adicionar string de dica/tooltip PT-BR em `crates/rm_app/src/strings.rs` (ex.: `STATUS_COORD_CLICK_HINT`) e atualizar `draw_status_bar` em `crates/rm_app/src/app.rs` para tornar o rótulo de coordenada clicável (com cursor apontador e tooltip) alternando `self.settings.coord_format = self.settings.coord_format.next()`.
+  - [x] Refatorar e verificar passagem de `cargo test -p rm_app`.
 
 - [ ] Task: Verificação final do workspace e orçamento de release
   - [ ] Executar suíte completa de portões de qualidade: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `powershell -ExecutionPolicy Bypass -File .\scripts\verify-release-budget.ps1 -SkipBuild`.
