@@ -26,8 +26,8 @@
   - [x] Adicionar string de dica/tooltip PT-BR em `crates/rm_app/src/strings.rs` (ex.: `STATUS_COORD_CLICK_HINT`) e atualizar `draw_status_bar` em `crates/rm_app/src/app.rs` para tornar o rótulo de coordenada clicável (com cursor apontador e tooltip) alternando `self.settings.coord_format = self.settings.coord_format.next()`.
   - [x] Refatorar e verificar passagem de `cargo test -p rm_app`.
 
-- [ ] Task: Verificação final do workspace e orçamento de release
-  - [ ] Executar suíte completa de portões de qualidade: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `powershell -ExecutionPolicy Bypass -File .\scripts\verify-release-budget.ps1 -SkipBuild`.
-  - [ ] Conferir atendimento integral de todos os critérios de aceite da `spec.md`.
+- [x] Task: Verificação final do workspace e orçamento de release (98147ec)
+  - [x] Executar suíte completa de portões de qualidade: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `powershell -ExecutionPolicy Bypass -File .\scripts\verify-release-budget.ps1 -SkipBuild`.
+  - [x] Conferir atendimento integral de todos os critérios de aceite da `spec.md`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
