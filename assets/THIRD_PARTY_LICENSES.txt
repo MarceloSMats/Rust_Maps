@@ -36,7 +36,9 @@ byteorder | 1.5.1 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder
 byteorder-lite | 0.1.0 | Unlicense OR MIT | https://github.com/image-rs/byteorder-lite
 bytes | 1.12.2 | MIT | https://github.com/tokio-rs/bytes
 calloop | 0.13.0 | MIT | https://github.com/Smithay/calloop
+calloop | 0.14.5 | MIT | https://github.com/Smithay/calloop
 calloop-wayland-source | 0.3.0 | MIT | https://github.com/smithay/calloop-wayland-source
+calloop-wayland-source | 0.4.1 | MIT | https://github.com/smithay/calloop-wayland-source
 cc | 1.13.0 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs
 cfg_aliases | 0.2.2 | MIT | https://github.com/katharostech/cfg_aliases
 cfg-if | 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if
@@ -374,7 +376,8 @@ slab | 0.4.12 | MIT | https://github.com/tokio-rs/slab
 slotmap | 1.1.1 | Zlib | https://github.com/orlp/slotmap
 smallvec | 1.16.6 | MIT OR Apache-2.0 | https://github.com/smallvec/smallvec
 smithay-client-toolkit | 0.19.2 | MIT | https://github.com/smithay/client-toolkit
-smithay-clipboard | 0.7.3 | MIT | https://github.com/Smithay/smithay-clipboard
+smithay-client-toolkit | 0.20.0 | MIT | https://github.com/smithay/client-toolkit
+smithay-clipboard | 0.7.3 | MIT | https://github.com/smithay/smithay-clipboard
 smol_str | 0.2.2 | MIT OR Apache-2.0 | https://github.com/rust-analyzer/smol_str
 socket2 | 0.6.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/socket2
 spade | 2.15.1 | MIT OR Apache-2.0 | https://github.com/Stoeoef/spade

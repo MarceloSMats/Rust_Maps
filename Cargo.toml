@@ -3,11 +3,11 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.0.0"
+version = "0.9.0-rc.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Marcelo"]
-repository = "https://github.com/marcelo/rustmaps"
+repository = "https://github.com/MarceloSMats/Rust_Maps"
 publish = false
 
 [workspace.dependencies]

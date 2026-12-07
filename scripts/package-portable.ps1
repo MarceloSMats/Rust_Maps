@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Empacota o RustMaps 1.0.0 para distribuição portátil no Windows (.zip + SHA256SUMS.txt).
+    Empacota o RustMaps para distribuição portátil no Windows (.zip + SHA256SUMS.txt).
 #>
 [CmdletBinding()]
 param(
@@ -56,6 +56,9 @@ New-Item -ItemType Directory -Path (Join-Path $stageDir "assets") -Force | Out-N
 
 Copy-Item $exePath (Join-Path $stageDir "rustmaps.exe")
 Copy-Item (Join-Path $repoRoot "README.md") (Join-Path $stageDir "README.md")
+if (Test-Path (Join-Path $repoRoot "CHANGELOG.md")) {
+    Copy-Item (Join-Path $repoRoot "CHANGELOG.md") (Join-Path $stageDir "CHANGELOG.md")
+}
 Copy-Item (Join-Path $repoRoot "LICENSE-MIT") (Join-Path $stageDir "LICENSE-MIT")
 Copy-Item (Join-Path $repoRoot "LICENSE-APACHE") (Join-Path $stageDir "LICENSE-APACHE")
 Copy-Item (Join-Path $repoRoot "assets\THIRD_PARTY_LICENSES.txt") (Join-Path $stageDir "assets\THIRD_PARTY_LICENSES.txt")

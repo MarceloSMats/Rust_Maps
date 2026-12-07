@@ -7,7 +7,7 @@
     Manufacturer="Marcelo"
     Language="1046"
     Codepage="65001"
-    Version="1.0.0">
+    Version="0.9.0">
     <Package
       Id="*"
       Keywords="GIS;Maps;RustMaps;Offline;GeoPackage;Shapefile"

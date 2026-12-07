@@ -28,7 +28,7 @@ Todas as 8 seções do `PLANO_CORRECOES.md` foram implementadas e verificadas:
 7. **Estilo por seleção** — `style_override` e `label_override` por feição, persistência no GeoPackage com compatibilidade legado, render de rótulos respeitando override.
 8. **Quadro de estilo flutuante** — janela `egui::Window` ancorada à direita, abrir pelo menu de contexto e cabeçalho da camada, segue a seleção, cabeçalho mostra contagem de selecionadas.
 
-## Distribuição 1.0 (Fase F10)
+## Distribuição e Pré-release (v0.9.0-rc.1)
 
 - **Otimizações e orçamento de memória**: tesselação paralela em `rm_render` com `rayon` e projeção única por anel, eliminação de alocações por frame em `VectorRenderer` e `labels.rs`, comparação ASCII *zero-alloc* em `pick_feature_name`, poda automática de camadas removidas no `SpatialIndexCache`, limite de cache GPU ajustado para 256 tiles (`64 MB`) e estimadores de memória em `rm_core` / `rm_render`.
 - **Instrumentação `tracing` e `Tracy`**: spans em importação, reprojeção, construção de `R-tree`, picking, tesselação e renderização. Execute com `--profile` ou `RUSTMAPS_PROFILE=1` para medir duração dos spans no console, ou compile com `--features tracy` para captura no profiler Tracy.
@@ -36,22 +36,21 @@ Todas as 8 seções do `PLANO_CORRECOES.md` foram implementadas e verificadas:
   - `cargo bench -p rm_render --bench tessellation` (`1.000`, `10.000` e `100.000` polígonos)
   - `cargo bench -p rm_io --bench import_shp` (`10.000` polígonos em `SIRGAS 2000 / UTM 23S`)
   - `cargo bench -p rm_core --bench spatial_query` (`10.000` e `100.000` feições — índice frio e consulta aquecida)
-- **Licenças e atribuições**: `LICENSE-MIT`, `LICENSE-APACHE`, `about.toml`, `about.hbs`, script `scripts/generate-licenses.ps1` e `assets/THIRD_PARTY_LICENSES.txt` (520 componentes de terceiros), exibidos na janela **Sobre o RustMaps** (abas *Sobre*, *Atribuições de Dados* e *Licenças de Terceiros* com busca e cópia).
-- **Empacotamento (`cargo-dist`) e verificação de orçamento**:
+- **Licenças e atribuições**: `LICENSE-MIT`, `LICENSE-APACHE`, `about.toml`, `about.hbs`, script `scripts/generate-licenses.ps1` e `assets/THIRD_PARTY_LICENSES.txt` (526 componentes de terceiros), exibidos na janela **Sobre o RustMaps** (abas *Sobre*, *Atribuições de Dados* e *Licenças de Terceiros* com busca e cópia).
+- **Empacotamento (`cargo-dist` / WiX) e verificação de orçamento**:
   - `dist-workspace.toml`, `wix/main.wxs` e `.github/workflows/release.yml` para geração de pacote portátil `.zip` e instalador `.msi`.
-  - `.\scripts\verify-release-budget.ps1` valida todas as metas 1.0 (tamanho `< 30 MB`, startup `< 1000 ms`, pico de RAM `< 150 MB`, pipeline 100k polígonos `< 3000 ms`).
-  - `.\scripts\package-portable.ps1` gera `dist\rustmaps-v1.0.0-x86_64-pc-windows-msvc.zip` e `dist\SHA256SUMS.txt`.
+  - `.\scripts\verify-release-budget.ps1` valida todas as metas (tamanho `< 30 MB`, startup `< 1000 ms`, pico de RAM `< 150 MB`, pipeline 100k polígonos `< 3000 ms`).
+  - `.\scripts\package-portable.ps1` gera `dist\rustmaps-v0.9.0-rc.1-x86_64-pc-windows-msvc.zip` e `dist\SHA256SUMS.txt`.
 
-## Verificações finais
+## Verificações finais (`v0.9.0-rc.1`)
 
 - `cargo fmt --all -- --check` → 0 diferenças
 - `cargo clippy --workspace --all-targets -- -D warnings` → 0 avisos/erros
-- `cargo test --workspace` → 146 testes passando, 0 falhas (1 ignorado)
-- `cargo bench --workspace --no-run` (+ `--test` nos 3 benchmarks) → compilação e execução sem falhas
-- `cargo build --release --locked` → `rustmaps.exe` com 26,11 MB (< 30 MB)
-- `--self-test` → exit 0, tempo aquecido `107,6 ms` (< 1000 ms), pico de RAM headless `4,63 MB` (< 150 MB)
-- `--check-budget` (100.000 polígonos SHP `SIRGAS 2000 / UTM 23S` → `WGS 84` + tesselação) → `389 ms` total (`241 ms` importação + `148 ms` tesselação, < 3000 ms)
-- `scripts/package-portable.ps1` → `dist\rustmaps-v1.0.0-x86_64-pc-windows-msvc.zip` (`10,31 MB`) + `dist\SHA256SUMS.txt`
+- `cargo test --workspace` → 198 testes passando, 0 falhas (1 benchmark ignorado em debug)
+- `cargo build --release --locked` → `rustmaps.exe` com 26,22 MB (< 30 MB)
+- `--self-test` → exit 0, tempo aquecido `98,6 ms` (< 1000 ms), pico de RAM headless `4,62 MB` (< 150 MB)
+- `--check-budget` (100.000 polígonos SHP `SIRGAS 2000 / UTM 23S` → `WGS 84` + tesselação) → `243 ms` total (`203 ms` importação + `40 ms` tesselação, < 3000 ms)
+- `scripts/package-portable.ps1` → `dist\rustmaps-v0.9.0-rc.1-x86_64-pc-windows-msvc.zip` + `dist\SHA256SUMS.txt`
 
 ## Armazenamento local
 
