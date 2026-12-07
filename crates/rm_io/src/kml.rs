@@ -1,7 +1,9 @@
 //! Leitura e inspeção de arquivos `KML` e `KMZ` com hierarquia de pastas, estilos,
 //! `ExtendedData`, ícones embutidos e `GroundOverlay`.
 
-use crate::{ImportError, ImportResult, ImportStats, default_style, single_layer_result};
+use crate::{
+    ImportError, ImportProgress, ImportResult, ImportStats, default_style, single_layer_result,
+};
 use geo_types::{Coord, Geometry, GeometryCollection, LineString, MultiPoint, Point, Polygon};
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -175,6 +177,15 @@ pub fn inspect_kml_or_kmz(path: &Path) -> Result<KmlInspection, ImportError> {
 /// Importa um arquivo `.kml` ou `.kmz` preservando pastas, estilos, `ExtendedData`,
 /// ícones embutidos e `GroundOverlay`.
 pub fn import_kml_or_kmz(path: &Path, options: &KmlOptions) -> Result<ImportResult, ImportError> {
+    import_kml_or_kmz_with_progress(path, options, None)
+}
+
+/// Importa um arquivo `.kml` ou `.kmz` reportando progresso lock-free durante leitura e extração.
+pub fn import_kml_or_kmz_with_progress(
+    path: &Path,
+    options: &KmlOptions,
+    progress: Option<&ImportProgress>,
+) -> Result<ImportResult, ImportError> {
     let fallback_name = options.layer_name.clone().unwrap_or_else(|| {
         path.file_stem()
             .and_then(|s| s.to_str())
@@ -193,9 +204,17 @@ pub fn import_kml_or_kmz(path: &Path, options: &KmlOptions) -> Result<ImportResu
         let bytes = fs::read(path)?;
         (String::from_utf8_lossy(&bytes).into_owned(), HashMap::new())
     };
+    let parse_start = if is_kmz { 0.15 } else { 0.05 };
+    if let Some(p) = progress {
+        p.set_fraction(parse_start);
+    }
 
-    let parsed = parse_kml_document(&kml_text, &fallback_name)?;
-    build_import_result(&parsed, &assets, options.style_index)
+    let parsed = parse_kml_document(&kml_text, &fallback_name, progress, parse_start, 0.75)?;
+    let result = build_import_result(&parsed, &assets, options.style_index, progress, 0.75, 1.0)?;
+    if let Some(p) = progress {
+        p.finish();
+    }
+    Ok(result)
 }
 
 /// Importa um `KML` ou `KMZ` já carregado em memória (ex.: resposta de `NetworkLink`).
@@ -213,8 +232,8 @@ pub fn import_kml_or_kmz_bytes(
     } else {
         (String::from_utf8_lossy(bytes).into_owned(), HashMap::new())
     };
-    let parsed = parse_kml_document(&kml_text, &fallback_name)?;
-    build_import_result(&parsed, &assets, options.style_index)
+    let parsed = parse_kml_document(&kml_text, &fallback_name, None, 0.0, 1.0)?;
+    build_import_result(&parsed, &assets, options.style_index, None, 0.0, 1.0)
 }
 
 fn is_image_asset_name(name: &str) -> bool {
@@ -843,11 +862,19 @@ impl ParserState {
     }
 }
 
-fn parse_kml_document(xml: &str, fallback_name: &str) -> Result<ParsedKml, ImportError> {
+fn parse_kml_document(
+    xml: &str,
+    fallback_name: &str,
+    progress: Option<&ImportProgress>,
+    range_start: f32,
+    range_end: f32,
+) -> Result<ParsedKml, ImportError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
 
+    let total_bytes = xml.len();
     let mut state = ParserState::new(fallback_name.to_owned());
+    let mut event_count = 0usize;
 
     loop {
         match reader.read_event() {
@@ -864,6 +891,14 @@ fn parse_kml_document(xml: &str, fallback_name: &str) -> Result<ParsedKml, Impor
             Ok(Event::End(e)) => {
                 let tag = e.local_name().as_ref().to_owned();
                 state.handle_end(&tag);
+                event_count += 1;
+                if let Some(p) = progress
+                    && total_bytes > 0
+                    && (total_bytes <= 64 * 1024 || event_count.trailing_zeros() >= 5)
+                {
+                    let pos = usize::try_from(reader.buffer_position()).unwrap_or(total_bytes);
+                    p.set_range_step(pos, total_bytes, range_start, range_end);
+                }
             }
             Ok(Event::Text(t)) => {
                 state.text_buf.push_str(&t.xml10_content());
@@ -1025,18 +1060,54 @@ fn resolve_kml_style(parsed: &ParsedKml, pm: &ParsedPlacemark) -> Option<KmlStyl
     }
 }
 
+fn count_container_items(container: &ParsedContainer) -> usize {
+    let own = container.placemarks.len() + container.overlays.len();
+    let sub: usize = container.children.iter().map(count_container_items).sum();
+    own + sub
+}
+
+struct BuildProgress<'a> {
+    progress: Option<&'a ImportProgress>,
+    done: usize,
+    total: usize,
+    start: f32,
+    end: f32,
+}
+
+impl BuildProgress<'_> {
+    fn advance(&mut self) {
+        self.done += 1;
+        if let Some(p) = self.progress
+            && self.total > 0
+            && (self.total <= 1024 || self.done.trailing_zeros() >= 6 || self.done >= self.total)
+        {
+            p.set_range_step(self.done, self.total, self.start, self.end);
+        }
+    }
+}
+
 fn build_import_result(
     parsed: &ParsedKml,
     assets: &HashMap<String, Vec<u8>>,
     base_style_idx: usize,
+    progress: Option<&ImportProgress>,
+    range_start: f32,
+    range_end: f32,
 ) -> Result<ImportResult, ImportError> {
     let mut nodes = Vec::new();
     let mut layers = Vec::new();
     let mut style_counter = base_style_idx;
+    let mut bp = BuildProgress {
+        progress,
+        done: 0,
+        total: count_container_items(&parsed.root),
+        start: range_start,
+        end: range_end,
+    };
 
     let has_subfolders = !parsed.root.children.is_empty();
     if !has_subfolders {
-        let layer = container_to_layer(&parsed.root, parsed, assets, &mut style_counter);
+        let layer = container_to_layer(&parsed.root, parsed, assets, &mut style_counter, &mut bp);
         if layer.features.is_empty() && layer.ground_overlays.is_empty() {
             return Err(ImportError::EmptyResult);
         }
@@ -1056,6 +1127,7 @@ fn build_import_result(
         &mut style_counter,
         &mut nodes,
         &mut layers,
+        &mut bp,
     );
 
     let feature_count: usize = layers.iter().map(|l| l.features.len()).sum();
@@ -1078,6 +1150,7 @@ fn build_import_result(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn materialize_container(
     container: &ParsedContainer,
     parent: Option<NodeId>,
@@ -1086,12 +1159,13 @@ fn materialize_container(
     style_counter: &mut usize,
     nodes: &mut Vec<TreeNode>,
     layers: &mut Vec<VectorLayer>,
+    bp: &mut BuildProgress<'_>,
 ) -> NodeId {
     let folder_id = NodeId::new();
     let mut child_ids = Vec::new();
 
     if !container.placemarks.is_empty() || !container.overlays.is_empty() {
-        let layer = container_to_layer(container, parsed, assets, style_counter);
+        let layer = container_to_layer(container, parsed, assets, style_counter, bp);
         let layer_node = NodeId::new();
         child_ids.push(layer_node);
         nodes.push(TreeNode {
@@ -1107,7 +1181,7 @@ fn materialize_container(
             if sub.placemarks.is_empty() && sub.overlays.is_empty() {
                 continue;
             }
-            let mut layer = container_to_layer(sub, parsed, assets, style_counter);
+            let mut layer = container_to_layer(sub, parsed, assets, style_counter, bp);
             layer.visible = sub.visible;
             let lnode = NodeId::new();
             nodes.push(TreeNode {
@@ -1126,6 +1200,7 @@ fn materialize_container(
                 style_counter,
                 nodes,
                 layers,
+                bp,
             )
         };
         child_ids.push(sub_id);
@@ -1151,6 +1226,7 @@ fn container_to_layer(
     parsed: &ParsedKml,
     assets: &HashMap<String, Vec<u8>>,
     style_counter: &mut usize,
+    bp: &mut BuildProgress<'_>,
 ) -> VectorLayer {
     let fallback_style = default_style(*style_counter);
     *style_counter += 1;
@@ -1160,6 +1236,7 @@ fn container_to_layer(
 
     let mut adopted_layer_style = false;
     for (idx, pm) in container.placemarks.iter().enumerate() {
+        bp.advance();
         let Some(geometry) = pm.geometry.clone() else {
             continue;
         };
@@ -1203,6 +1280,7 @@ fn container_to_layer(
     }
 
     for ov in &container.overlays {
+        bp.advance();
         let image_bytes = lookup_asset(assets, &ov.href).map(|(_, b)| b.to_vec());
         let resolved_href =
             lookup_asset(assets, &ov.href).map_or_else(|| ov.href.clone(), |(k, _)| k);

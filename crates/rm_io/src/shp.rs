@@ -2,8 +2,8 @@
 
 use crate::encoding::{TextEncoding, detect_bytes_encoding};
 use crate::{
-    ImportError, ImportResult, default_style, multi_layer_folder_result, pick_feature_name,
-    reproject_features_to_wgs84, single_layer_result,
+    ImportError, ImportProgress, ImportResult, default_style, multi_layer_folder_result,
+    pick_feature_name, reproject_features_to_wgs84_with_progress, single_layer_result,
 };
 use geo_types::Geometry;
 use rm_core::{AttrValue, Feature, FeatureId, VectorLayer};
@@ -128,6 +128,29 @@ pub fn import_shapefile(
     path: &Path,
     options: &ShapefileOptions,
 ) -> Result<ImportResult, ImportError> {
+    import_shapefile_with_progress(path, options, None)
+}
+
+/// Importa um Shapefile (`.shp` + `.dbf` opcional) reportando progresso lock-free.
+pub fn import_shapefile_with_progress(
+    path: &Path,
+    options: &ShapefileOptions,
+    progress: Option<&ImportProgress>,
+) -> Result<ImportResult, ImportError> {
+    let result = import_shapefile_range(path, options, progress, 0.0, 1.0)?;
+    if let Some(p) = progress {
+        p.finish();
+    }
+    Ok(result)
+}
+
+fn import_shapefile_range(
+    path: &Path,
+    options: &ShapefileOptions,
+    progress: Option<&ImportProgress>,
+    range_start: f32,
+    range_end: f32,
+) -> Result<ImportResult, ImportError> {
     let layer_name = options.layer_name.clone().unwrap_or_else(|| {
         path.file_stem()
             .and_then(|s| s.to_str())
@@ -149,17 +172,32 @@ pub fn import_shapefile(
         warnings.push("Arquivo .dbf ausente; atributos não carregados.".to_owned());
     }
 
+    let needs_reproj = !matches!(options.crs, CrsSpec::Epsg(4326));
+    let read_end = if needs_reproj {
+        range_start + (range_end - range_start) * 0.60
+    } else {
+        range_end
+    };
+
     let mut features = Vec::with_capacity(total_hint);
     let mut skipped_nulls = 0usize;
 
     let mut shape_iter = shape_reader.iter_shapes();
     let mut rec_iter = dbf_reader.as_mut().map(dbase::Reader::iter_records);
 
-    for idx in 0.. {
+    for idx in 0usize.. {
         let Some(shape_res) = shape_iter.next() else {
             break;
         };
         let shape = shape_res.map_err(|e| ImportError::Shapefile(e.to_string()))?;
+
+        if let Some(p) = progress
+            && total_hint > 0
+            && (total_hint <= 1024 || idx.trailing_zeros() >= 6 || idx + 1 >= total_hint)
+        {
+            p.set_range_step(idx + 1, total_hint, range_start, read_end);
+        }
+
         let Some(geometry) = shape_to_geometry(shape)? else {
             skipped_nulls += 1;
             continue;
@@ -190,7 +228,13 @@ pub fn import_shapefile(
         });
     }
 
-    let skipped_reproj = reproject_features_to_wgs84(&mut features, &options.crs)?;
+    let skipped_reproj = reproject_features_to_wgs84_with_progress(
+        &mut features,
+        &options.crs,
+        progress,
+        read_end,
+        range_end,
+    )?;
     let skipped_total = skipped_nulls + skipped_reproj;
     if skipped_total > 0 {
         warnings.push(format!(
@@ -423,10 +467,19 @@ pub fn inspect_shapefile_zip(zip_path: &Path) -> Result<Vec<ShapefileInspection>
 }
 
 /// Importa todos os `.shp` contidos em um `.zip` como camadas separadas em uma pasta.
-#[allow(clippy::too_many_lines)]
 pub fn import_shapefile_zip(
     zip_path: &Path,
     options: &ShapefileOptions,
+) -> Result<ImportResult, ImportError> {
+    import_shapefile_zip_with_progress(zip_path, options, None)
+}
+
+/// Importa todos os `.shp` contidos em um `.zip` reportando progresso lock-free.
+#[allow(clippy::too_many_lines)]
+pub fn import_shapefile_zip_with_progress(
+    zip_path: &Path,
+    options: &ShapefileOptions,
+    progress: Option<&ImportProgress>,
 ) -> Result<ImportResult, ImportError> {
     let file = File::open(zip_path)
         .map_err(|e| ImportError::ZipShapefile(format!("Falha ao abrir .zip: {e}")))?;
@@ -473,8 +526,14 @@ pub fn import_shapefile_zip(
     let mut layers = Vec::new();
     let mut warnings = Vec::new();
     let mut total_skipped = 0usize;
+    let total_entries = shp_entries.len();
 
     for (idx, shp_name) in shp_entries.into_iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let layer_start = idx as f32 / total_entries as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let layer_end = (idx + 1) as f32 / total_entries as f32;
+
         let stem = std::path::Path::new(&shp_name)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -516,9 +575,11 @@ pub fn import_shapefile_zip(
             layer_name: Some(layer_name.clone()),
             style_index: options.style_index,
         };
-        let result = import_shapefile(&shp_path, &layer_opts).map_err(|e| {
-            ImportError::ZipShapefile(format!("Falha ao importar {layer_name}: {e}"))
-        })?;
+        let result =
+            import_shapefile_range(&shp_path, &layer_opts, progress, layer_start, layer_end)
+                .map_err(|e| {
+                    ImportError::ZipShapefile(format!("Falha ao importar {layer_name}: {e}"))
+                })?;
 
         // Reverte o parent do snapshot para None (será ajustado por multi_layer_folder_result).
         let layer = result.layers.into_iter().next().ok_or_else(|| {
@@ -535,6 +596,10 @@ pub fn import_shapefile_zip(
 
     if layers.is_empty() {
         return Err(ImportError::EmptyResult);
+    }
+
+    if let Some(p) = progress {
+        p.finish();
     }
 
     Ok(multi_layer_folder_result(

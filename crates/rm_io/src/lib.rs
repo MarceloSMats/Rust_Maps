@@ -10,20 +10,26 @@ pub mod gpkg;
 pub mod kml;
 pub mod shp;
 
-pub use csv_io::{CsvGeometryMode, CsvInspection, CsvOptions, import_csv, inspect_csv};
+pub use csv_io::{
+    CsvGeometryMode, CsvInspection, CsvOptions, import_csv, import_csv_with_progress, inspect_csv,
+};
 pub use encoding::TextEncoding;
 pub use export::{
     CsvExportMode, CsvExportOptions, ExportError, ExportReport, ExportTarget, export_csv,
     export_gpkg, export_kml_or_kmz, export_shapefile,
 };
-pub use gpkg::{GpkgInspection, GpkgOptions, GpkgTableInfo, import_gpkg, inspect_gpkg};
+pub use gpkg::{
+    GpkgInspection, GpkgOptions, GpkgTableInfo, import_gpkg, import_gpkg_with_progress,
+    inspect_gpkg,
+};
 pub use kml::{
     KmlInspection, KmlNetworkLink, KmlOptions, import_kml_or_kmz, import_kml_or_kmz_bytes,
-    inspect_kml_or_kmz, parse_kml_network_links,
+    import_kml_or_kmz_with_progress, inspect_kml_or_kmz, parse_kml_network_links,
 };
 pub use shp::{
-    ShapefileInspection, ShapefileOptions, import_shapefile, import_shapefile_zip,
-    inspect_shapefile, inspect_shapefile_zip,
+    ShapefileInspection, ShapefileOptions, import_shapefile, import_shapefile_with_progress,
+    import_shapefile_zip, import_shapefile_zip_with_progress, inspect_shapefile,
+    inspect_shapefile_zip,
 };
 
 use rayon::prelude::*;
@@ -33,8 +39,144 @@ use rm_core::{
 };
 use rm_crs::{CrsError, CrsSpec, Reprojector};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use thiserror::Error;
+
+const PROGRESS_SCALE: u32 = 10_000;
+const PROGRESS_NOTIFY_STEP: u32 = 50;
+
+/// Progresso lock-free de importação vetorial (`0.0..=1.0`, granularidade `0,01%`),
+/// com notificador opcional com throttling (`>= 0,5%` ou conclusão).
+#[derive(Clone)]
+pub struct ImportProgress {
+    value: Arc<AtomicU32>,
+    last_notified: Arc<AtomicU32>,
+    notifier: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Default for ImportProgress {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for ImportProgress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImportProgress")
+            .field("value", &self.value)
+            .field("last_notified", &self.last_notified)
+            .field("notifier", &self.notifier.as_ref().map(|_| "Fn()"))
+            .finish()
+    }
+}
+
+impl ImportProgress {
+    /// Cria um indicador de progresso sem notificador, iniciando em `0.0`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            value: Arc::new(AtomicU32::new(0)),
+            last_notified: Arc::new(AtomicU32::new(0)),
+            notifier: None,
+        }
+    }
+
+    /// Cria um indicador de progresso com função notificadora acionada com throttling.
+    #[must_use]
+    pub fn with_notifier<F>(notifier: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        Self {
+            value: Arc::new(AtomicU32::new(0)),
+            last_notified: Arc::new(AtomicU32::new(0)),
+            notifier: Some(Arc::new(notifier)),
+        }
+    }
+
+    /// Atualiza a fração de progresso (`0.0..=1.0`) de forma monotônica e lock-free.
+    pub fn set_fraction(&self, fraction: f32) {
+        if fraction.is_nan() {
+            return;
+        }
+        let clamped = fraction.clamp(0.0, 1.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let target = ((clamped * 10_000.0).round() as u32).min(PROGRESS_SCALE);
+
+        let prev = self.value.fetch_max(target, Ordering::Relaxed);
+        if target <= prev {
+            return;
+        }
+
+        if let Some(notifier) = &self.notifier {
+            let mut last = self.last_notified.load(Ordering::Relaxed);
+            loop {
+                if target <= last {
+                    break;
+                }
+                if target < PROGRESS_SCALE && target.saturating_sub(last) < PROGRESS_NOTIFY_STEP {
+                    break;
+                }
+                match self.last_notified.compare_exchange_weak(
+                    last,
+                    target,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        notifier();
+                        break;
+                    }
+                    Err(actual) => last = actual,
+                }
+            }
+        }
+    }
+
+    /// Helper rápido sem alocações para avançar o progresso por contagem (`current / total`).
+    #[inline]
+    pub fn set_step(&self, current: usize, total: usize) {
+        if total > 0 {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let fraction = ((current as f64) / (total as f64)) as f32;
+            self.set_fraction(fraction);
+        }
+    }
+
+    /// Mapeia `current / total` no subintervalo `[start, end]`.
+    #[inline]
+    pub(crate) fn set_range_step(&self, current: usize, total: usize, start: f32, end: f32) {
+        if total > 0 {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let t = ((current as f64) / (total as f64)).clamp(0.0, 1.0) as f32;
+            self.set_fraction(start + t * (end - start));
+        }
+    }
+
+    /// Garante progresso `1.0` (`10_000`) e notifica caso ainda não tenha notificado o valor final.
+    pub fn finish(&self) {
+        self.value.store(PROGRESS_SCALE, Ordering::Relaxed);
+        if let Some(notifier) = &self.notifier {
+            let prev = self.last_notified.swap(PROGRESS_SCALE, Ordering::Relaxed);
+            if prev < PROGRESS_SCALE {
+                notifier();
+            }
+        }
+    }
+
+    /// Retorna a fração atual de progresso em `0.0..=1.0`.
+    #[inline]
+    #[must_use]
+    pub fn fraction(&self) -> f32 {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            (self.value.load(Ordering::Relaxed) as f32) / 10_000.0
+        }
+    }
+}
 
 /// Formatos de importação vetorial suportados no MVP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +352,20 @@ pub fn reproject_features_to_wgs84(
     features: &mut Vec<Feature>,
     source_crs: &CrsSpec,
 ) -> Result<usize, ImportError> {
+    reproject_features_to_wgs84_with_progress(features, source_crs, None, 0.0, 1.0)
+}
+
+pub(crate) fn reproject_features_to_wgs84_with_progress(
+    features: &mut Vec<Feature>,
+    source_crs: &CrsSpec,
+    progress: Option<&ImportProgress>,
+    start: f32,
+    end: f32,
+) -> Result<usize, ImportError> {
     if matches!(source_crs, CrsSpec::Epsg(4326)) || features.is_empty() {
+        if let Some(p) = progress {
+            p.set_fraction(end);
+        }
         return Ok(0);
     }
     let _span =
@@ -219,6 +374,8 @@ pub fn reproject_features_to_wgs84(
     // Valida a definição uma vez antes de paralelizar nos chunks.
     let _ = Reprojector::to_wgs84(source_crs)?;
 
+    let total = features.len();
+    let done = AtomicUsize::new(0);
     let failed_flags: Result<Vec<bool>, CrsError> = features
         .par_chunks_mut(2048)
         .map(|chunk| {
@@ -227,6 +384,11 @@ pub fn reproject_features_to_wgs84(
             for feat in chunk {
                 let ok = reproj.transform_geometry(&mut feat.geometry).is_ok();
                 local_flags.push(!ok);
+            }
+            if let Some(p) = progress {
+                let completed =
+                    done.fetch_add(local_flags.len(), Ordering::Relaxed) + local_flags.len();
+                p.set_range_step(completed, total, start, end);
             }
             Ok(local_flags)
         })

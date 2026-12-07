@@ -1,8 +1,8 @@
 //! Leitura e inspeção de arquivos `GeoPackage` externos (`.gpkg`).
 
 use crate::{
-    ImportError, ImportResult, default_style, multi_layer_folder_result, pick_feature_name,
-    reproject_features_to_wgs84, single_layer_result,
+    ImportError, ImportProgress, ImportResult, default_style, multi_layer_folder_result,
+    pick_feature_name, reproject_features_to_wgs84_with_progress, single_layer_result,
 };
 use rm_core::{AttrValue, Feature, FeatureId, VectorLayer};
 use rm_crs::{CrsSpec, DetectedCrs, lookup_epsg, parse_wkt_crs};
@@ -104,6 +104,16 @@ pub fn inspect_gpkg(path: &Path) -> Result<GpkgInspection, ImportError> {
 
 /// Importa as tabelas selecionadas de um `.gpkg`, reprojetando-as para `WGS 84`.
 pub fn import_gpkg(path: &Path, options: &GpkgOptions) -> Result<ImportResult, ImportError> {
+    import_gpkg_with_progress(path, options, None)
+}
+
+/// Importa as tabelas selecionadas de um `.gpkg` reportando progresso lock-free.
+#[allow(clippy::too_many_lines)]
+pub fn import_gpkg_with_progress(
+    path: &Path,
+    options: &GpkgOptions,
+    progress: Option<&ImportProgress>,
+) -> Result<ImportResult, ImportError> {
     if options.selected_tables.is_empty() {
         return Err(ImportError::EmptyResult);
     }
@@ -112,10 +122,19 @@ pub fn import_gpkg(path: &Path, options: &GpkgOptions) -> Result<ImportResult, I
     let conn = open_gpkg_readonly(path)?;
     let srs_map = load_srs_map(&conn)?;
 
+    let total_expected: usize = options
+        .selected_tables
+        .iter()
+        .filter_map(|name| inspection.tables.iter().find(|t| &t.table_name == name))
+        .map(|t| t.feature_count)
+        .sum();
+    let table_count = options.selected_tables.len();
+
     let mut layers = Vec::new();
     let mut warnings = Vec::new();
     let mut skipped_total = 0usize;
     let mut crs_labels = Vec::new();
+    let mut processed_weight = 0usize;
 
     for (offset, table_name) in options.selected_tables.iter().enumerate() {
         let Some(info) = inspection
@@ -125,6 +144,21 @@ pub fn import_gpkg(path: &Path, options: &GpkgOptions) -> Result<ImportResult, I
         else {
             warnings.push(format!("Tabela '{table_name}' não encontrada no arquivo."));
             continue;
+        };
+
+        let (table_start, table_end) = if total_expected > 0 {
+            #[allow(clippy::cast_precision_loss)]
+            let start = processed_weight as f32 / total_expected as f32;
+            processed_weight += info.feature_count;
+            #[allow(clippy::cast_precision_loss)]
+            let end = processed_weight as f32 / total_expected as f32;
+            (start, end)
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            let start = offset as f32 / table_count as f32;
+            #[allow(clippy::cast_precision_loss)]
+            let end = (offset + 1) as f32 / table_count as f32;
+            (start, end)
         };
 
         let source_crs = options
@@ -142,9 +176,29 @@ pub fn import_gpkg(path: &Path, options: &GpkgOptions) -> Result<ImportResult, I
 
         crs_labels.push(source_crs.display_label());
 
-        let (mut features, skipped_geom) =
-            read_gpkg_table_features(&conn, info, &srs_map, &source_crs)?;
-        let skipped_reproj = reproject_features_to_wgs84(&mut features, &source_crs)?;
+        let needs_reproj = !matches!(source_crs, CrsSpec::Epsg(4326));
+        let read_end = if needs_reproj {
+            table_start + (table_end - table_start) * 0.65
+        } else {
+            table_end
+        };
+
+        let (mut features, skipped_geom) = read_gpkg_table_features(
+            &conn,
+            info,
+            &srs_map,
+            &source_crs,
+            progress,
+            table_start,
+            read_end,
+        )?;
+        let skipped_reproj = reproject_features_to_wgs84_with_progress(
+            &mut features,
+            &source_crs,
+            progress,
+            read_end,
+            table_end,
+        )?;
         let table_skipped = skipped_geom + skipped_reproj;
         skipped_total += table_skipped;
 
@@ -173,6 +227,10 @@ pub fn import_gpkg(path: &Path, options: &GpkgOptions) -> Result<ImportResult, I
     } else {
         crs_labels[0].clone()
     };
+
+    if let Some(p) = progress {
+        p.finish();
+    }
 
     if layers.len() == 1 {
         Ok(single_layer_result(
@@ -262,6 +320,9 @@ fn read_gpkg_table_features(
     info: &GpkgTableInfo,
     srs_map: &HashMap<i32, Option<DetectedCrs>>,
     _fallback_crs: &CrsSpec,
+    progress: Option<&ImportProgress>,
+    range_start: f32,
+    range_end: f32,
 ) -> Result<(Vec<Feature>, usize), ImportError> {
     let _ = srs_map;
     let table_q = quote_ident(&info.table_name);
@@ -308,6 +369,15 @@ fn read_gpkg_table_features(
         .next()
         .map_err(|e| ImportError::GeoPackage(e.to_string()))?
     {
+        if let Some(p) = progress
+            && info.feature_count > 0
+            && (info.feature_count <= 1024
+                || idx.trailing_zeros() >= 6
+                || idx + 1 >= info.feature_count)
+        {
+            p.set_range_step(idx + 1, info.feature_count, range_start, range_end);
+        }
+
         let geom_ref = row
             .get_ref(geom_idx)
             .map_err(|e| ImportError::GeoPackage(e.to_string()))?;

@@ -2,8 +2,8 @@
 
 use crate::encoding::{TextEncoding, decode_text, detect_bytes_encoding};
 use crate::{
-    ImportError, ImportResult, default_style, pick_feature_name, reproject_features_to_wgs84,
-    single_layer_result,
+    ImportError, ImportProgress, ImportResult, default_style, pick_feature_name,
+    reproject_features_to_wgs84_with_progress, single_layer_result,
 };
 use geo_types::{Geometry, Point};
 use rm_core::{AttrValue, Feature, FeatureId, VectorLayer};
@@ -103,8 +103,18 @@ pub fn inspect_csv(
 
 /// Importa um arquivo `CSV` para `VectorLayer` reprojetando as feições para `WGS 84`.
 pub fn import_csv(path: &Path, options: &CsvOptions) -> Result<ImportResult, ImportError> {
+    import_csv_with_progress(path, options, None)
+}
+
+/// Importa um arquivo `CSV` reportando progresso lock-free baseado em bytes lidos e reprojeção.
+pub fn import_csv_with_progress(
+    path: &Path,
+    options: &CsvOptions,
+    progress: Option<&ImportProgress>,
+) -> Result<ImportResult, ImportError> {
     let raw = fs::read(path)?;
     let decoded = decode_text(&raw, options.encoding);
+    let total_bytes = decoded.len();
     let layer_name = options.layer_name.clone().unwrap_or_else(|| {
         path.file_stem()
             .and_then(|s| s.to_str())
@@ -128,6 +138,9 @@ pub fn import_csv(path: &Path, options: &CsvOptions) -> Result<ImportResult, Imp
         Vec::new()
     };
 
+    let needs_reproj = !matches!(options.crs, CrsSpec::Epsg(4326));
+    let read_end = if needs_reproj { 0.60 } else { 1.0 };
+
     let mut features = Vec::new();
     let mut skipped_parse = 0usize;
 
@@ -136,6 +149,15 @@ pub fn import_csv(path: &Path, options: &CsvOptions) -> Result<ImportResult, Imp
             skipped_parse += 1;
             continue;
         };
+
+        if let Some(p) = progress
+            && total_bytes > 0
+            && (total_bytes <= 64 * 1024 || idx.trailing_zeros() >= 6)
+            && let Some(pos) = rec.position()
+        {
+            let byte_pos = usize::try_from(pos.byte()).unwrap_or(total_bytes);
+            p.set_range_step(byte_pos, total_bytes, 0.0, read_end);
+        }
 
         let Some(geometry) = parse_row_geometry(&rec, options.geometry_mode) else {
             skipped_parse += 1;
@@ -169,7 +191,17 @@ pub fn import_csv(path: &Path, options: &CsvOptions) -> Result<ImportResult, Imp
         });
     }
 
-    let skipped_reproj = reproject_features_to_wgs84(&mut features, &options.crs)?;
+    if let Some(p) = progress {
+        p.set_fraction(read_end);
+    }
+
+    let skipped_reproj = reproject_features_to_wgs84_with_progress(
+        &mut features,
+        &options.crs,
+        progress,
+        read_end,
+        1.0,
+    )?;
     let skipped_total = skipped_parse + skipped_reproj;
     let mut warnings = Vec::new();
     if skipped_total > 0 {
@@ -184,6 +216,10 @@ pub fn import_csv(path: &Path, options: &CsvOptions) -> Result<ImportResult, Imp
 
     let mut layer = VectorLayer::new_empty(layer_name, default_style(options.style_index));
     layer.features = features;
+
+    if let Some(p) = progress {
+        p.finish();
+    }
 
     Ok(single_layer_result(
         layer,
