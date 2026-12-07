@@ -58,6 +58,9 @@ pub fn draw_map_labels(
             if drawn_count >= MAX_LABELS_PER_FRAME {
                 break;
             }
+            if !layer.is_feature_visible(feat) {
+                continue;
+            }
             let (enabled, field, font_size_px, min_zoom) = match &feat.label_override {
                 Some(ov) => (ov.enabled, ov.field.as_str(), ov.font_size_px, cfg.min_zoom),
                 None => (
@@ -135,28 +138,33 @@ fn to_color32(color: ColorRgba) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rm_core::{LABEL_FIELD_NAME, LabelConfig, LayerStyle, VectorLayer};
+    use rm_core::{
+        AttrValue, CategoryRule, ClassificationMethod, ColorRamp, GraduatedClass, LABEL_FIELD_NAME,
+        LabelConfig, LayerStyle, Symbology, VectorLayer,
+    };
 
-    #[test]
-    fn desenharia_rotulos_sem_sobreposicao_e_respeita_min_zoom() {
+    fn collect_drawn_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(ts) => out.push(ts.galley.text().to_owned()),
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        walk(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for cs in shapes {
+            walk(&cs.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn render_labels_for_layer(layer: VectorLayer) -> Vec<String> {
         let ctx = egui::Context::default();
         let mut workspace = WorkspaceState::default();
-        let mut layer = VectorLayer::new_empty("Pontos", LayerStyle::preset_for_index(0));
-        layer.labeling = LabelConfig {
-            enabled: true,
-            field: LABEL_FIELD_NAME.to_owned(),
-            min_zoom: 4.0,
-            ..LabelConfig::default()
-        };
-        // Dois pontos idênticos: apenas o primeiro rótulo deve passar pela colisão AABB.
-        layer.features.push(Feature::new(
-            "Ponto A",
-            Geometry::Point(geo_types::Point::new(-47.8825, -15.7942)),
-        ));
-        layer.features.push(Feature::new(
-            "Ponto B",
-            Geometry::Point(geo_types::Point::new(-47.8825, -15.7942)),
-        ));
         let lid = layer.id;
         let nid = rm_core::NodeId::new();
         workspace.layers.insert(lid, layer);
@@ -189,6 +197,128 @@ mod tests {
             },
         );
         out.textures_delta.clear();
-        assert_ne!(out.shapes.len(), 0);
+        collect_drawn_texts(&out.shapes)
+    }
+
+    #[test]
+    fn desenharia_rotulos_sem_sobreposicao_e_respeita_min_zoom() {
+        let mut layer = VectorLayer::new_empty("Pontos", LayerStyle::preset_for_index(0));
+        layer.labeling = LabelConfig {
+            enabled: true,
+            field: LABEL_FIELD_NAME.to_owned(),
+            min_zoom: 4.0,
+            ..LabelConfig::default()
+        };
+        // Dois pontos idênticos: apenas o primeiro rótulo deve passar pela colisão AABB.
+        layer.features.push(Feature::new(
+            "Ponto A",
+            Geometry::Point(geo_types::Point::new(-47.8825, -15.7942)),
+        ));
+        layer.features.push(Feature::new(
+            "Ponto B",
+            Geometry::Point(geo_types::Point::new(-47.8825, -15.7942)),
+        ));
+        let texts = render_labels_for_layer(layer);
+        assert!(texts.iter().any(|t| t == "Ponto A"));
+        assert!(!texts.iter().any(|t| t == "Ponto B"));
+    }
+
+    #[test]
+    fn nao_desenha_rotulos_de_categorias_e_classes_graduadas_ocultas() {
+        let mut cat_layer = VectorLayer::new_empty("Categorizada", LayerStyle::preset_for_index(0));
+        cat_layer.labeling = LabelConfig {
+            enabled: true,
+            field: LABEL_FIELD_NAME.to_owned(),
+            min_zoom: 0.0,
+            ..LabelConfig::default()
+        };
+        let mut f_vis = Feature::new(
+            "Categoria Visível",
+            Geometry::Point(geo_types::Point::new(-47.8825, -15.7942)),
+        );
+        f_vis
+            .attributes
+            .insert("uso".to_owned(), AttrValue::Text("A".to_owned()));
+        let mut f_hid = Feature::new(
+            "Categoria Oculta",
+            Geometry::Point(geo_types::Point::new(-47.8700, -15.7850)),
+        );
+        f_hid
+            .attributes
+            .insert("uso".to_owned(), AttrValue::Text("B".to_owned()));
+        cat_layer.features.push(f_vis);
+        cat_layer.features.push(f_hid);
+        cat_layer.symbology = Symbology::Categorized {
+            field: "uso".to_owned(),
+            categories: vec![
+                CategoryRule {
+                    value: "A".to_owned(),
+                    label: "A".to_owned(),
+                    style: LayerStyle::preset_for_index(0),
+                    visible: true,
+                },
+                CategoryRule {
+                    value: "B".to_owned(),
+                    label: "B".to_owned(),
+                    style: LayerStyle::preset_for_index(1),
+                    visible: false,
+                },
+            ],
+            default_style: LayerStyle::preset_for_index(0),
+        };
+
+        let cat_texts = render_labels_for_layer(cat_layer);
+        assert!(cat_texts.iter().any(|t| t == "Categoria Visível"));
+        assert!(!cat_texts.iter().any(|t| t == "Categoria Oculta"));
+
+        let mut grad_layer = VectorLayer::new_empty("Graduada", LayerStyle::preset_for_index(0));
+        grad_layer.labeling = LabelConfig {
+            enabled: true,
+            field: LABEL_FIELD_NAME.to_owned(),
+            min_zoom: 0.0,
+            ..LabelConfig::default()
+        };
+        let mut g_vis = Feature::new(
+            "Faixa Visível",
+            Geometry::Point(geo_types::Point::new(-47.8825, -15.7942)),
+        );
+        g_vis
+            .attributes
+            .insert("area".to_owned(), AttrValue::Float(15.0));
+        let mut g_hid = Feature::new(
+            "Faixa Oculta",
+            Geometry::Point(geo_types::Point::new(-47.8700, -15.7850)),
+        );
+        g_hid
+            .attributes
+            .insert("area".to_owned(), AttrValue::Float(85.0));
+        grad_layer.features.push(g_vis);
+        grad_layer.features.push(g_hid);
+        grad_layer.symbology = Symbology::Graduated {
+            field: "area".to_owned(),
+            method: ClassificationMethod::EqualInterval,
+            ramp: ColorRamp::Viridis,
+            classes: vec![
+                GraduatedClass {
+                    min: 0.0,
+                    max: 50.0,
+                    label: "0..50".to_owned(),
+                    style: LayerStyle::preset_for_index(0),
+                    visible: true,
+                },
+                GraduatedClass {
+                    min: 50.0,
+                    max: 100.0,
+                    label: "50..100".to_owned(),
+                    style: LayerStyle::preset_for_index(1),
+                    visible: false,
+                },
+            ],
+            default_style: LayerStyle::preset_for_index(0),
+        };
+
+        let grad_texts = render_labels_for_layer(grad_layer);
+        assert!(grad_texts.iter().any(|t| t == "Faixa Visível"));
+        assert!(!grad_texts.iter().any(|t| t == "Faixa Oculta"));
     }
 }

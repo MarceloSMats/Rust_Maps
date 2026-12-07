@@ -213,7 +213,7 @@ pub const ABOUT_LICENSES_COPIED: &str = "Licenças copiadas para a área de tran
 pub const DROP_OVERLAY_TITLE: &str = "Solte arquivos geoespaciais aqui";
 pub const DROP_OVERLAY_SUBTITLE: &str =
     "SHP, KML, KMZ, GeoPackage (.gpkg), CSV/WKT ou GeoTIFF (.tif/.tiff/.cog)";
-pub const STATUS_IMPORTING: &str = "Importando arquivo…";
+pub const STATUS_IMPORTING: &str = "Importando polígonos…";
 pub const IMPORT_DIALOG_TITLE_SHP: &str = "Importar Shapefile";
 pub const IMPORT_DIALOG_TITLE_GPKG: &str = "Importar GeoPackage";
 pub const IMPORT_DIALOG_TITLE_CSV: &str = "Assistente de Importação CSV";
@@ -288,7 +288,8 @@ pub const RULER_PERIMETER: &str = "Perímetro";
 pub const RULER_AREA: &str = "Área";
 pub const RULER_CLEAR: &str = "Limpar";
 pub const RULER_SAVE: &str = "Salvar em Meus Lugares";
-pub const RULER_HINT: &str = "Clique no mapa para medir com cálculo elipsoidal WGS84.";
+pub const RULER_HINT: &str =
+    "Clique no mapa para medir com cálculo elipsoidal WGS84. Segure Alt para ignorar aderência.";
 
 // Propriedades da feição e Tabela de Atributos (F4)
 pub const FEAT_PROP_NAME: &str = "Nome";
@@ -366,6 +367,7 @@ pub const SYMBOLOGY_NO_CATEGORIES: &str =
     "Clique em Classificar para gerar as categorias do campo.";
 pub const SYMBOLOGY_NO_GRADUATED: &str =
     "Clique em Classificar com um campo numérico para gerar as classes.";
+pub const SYMBOLOGY_TOGGLE_VISIBLE_HINT: &str = "Mostrar ou ocultar esta legenda no mapa";
 
 pub const LABELS_SECTION: &str = "Rótulos";
 pub const LABELS_ENABLE: &str = "Exibir rótulos";

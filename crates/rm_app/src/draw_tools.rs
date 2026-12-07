@@ -27,6 +27,8 @@ use rm_render::Camera;
 
 const VERTEX_HIT_PX: f32 = 10.0;
 const MIDPOINT_HIT_PX: f32 = 9.0;
+/// Raio de aderência (snap) da régua geodésica em pixels de tela.
+pub const RULER_SNAP_TOLERANCE_PX: f64 = 14.0;
 
 /// Ferramenta ativa no mapa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -105,6 +107,8 @@ pub struct ToolsState {
     pub ruler_circle_center: Option<LonLat>,
     pub ruler_circle_radius_m: f64,
     ruler_circle_locked: bool,
+    /// Vértice de polígono atualmente aderido pelo cursor na ferramenta Régua.
+    pub ruler_snap_vertex: Option<LonLat>,
 }
 
 impl ToolsState {
@@ -114,6 +118,7 @@ impl ToolsState {
         self.draft_points.clear();
         self.circle_center = None;
         self.ruler_plotting = false;
+        self.ruler_snap_vertex = None;
     }
 
     fn restore_pending_drag(&mut self, workspace: &mut WorkspaceState, places: &PlacesPanelState) {
@@ -148,18 +153,26 @@ impl ToolsState {
         spatial_cache: &mut SpatialIndexCache,
     ) {
         let wants_kb = ctx.egui_wants_keyboard_input();
-        let (enter, esc, backspace, shift) = ctx.input(|i| {
+        let (enter, esc, backspace, shift, alt) = ctx.input(|i| {
             (
                 !wants_kb && i.key_pressed(Key::Enter),
                 !wants_kb && i.key_pressed(Key::Escape),
                 !wants_kb && i.key_pressed(Key::Backspace),
                 i.modifiers.shift,
+                i.modifiers.alt,
             )
         });
 
         if esc {
             self.handle_escape(active_tool, workspace, places);
+            if *active_tool != ActiveTool::Ruler {
+                self.ruler_snap_vertex = None;
+            }
             return;
+        }
+
+        if *active_tool != ActiveTool::Ruler {
+            self.ruler_snap_vertex = None;
         }
 
         match *active_tool {
@@ -195,7 +208,7 @@ impl ToolsState {
                 );
             }
             ActiveTool::Ruler => {
-                self.handle_ruler_input(output, viewport, backspace);
+                self.handle_ruler_input(output, viewport, backspace, alt, workspace, spatial_cache);
             }
         }
     }
@@ -552,7 +565,31 @@ impl ToolsState {
         }
     }
 
-    fn handle_ruler_input(&mut self, output: &MapOutput, viewport: &MapViewport, backspace: bool) {
+    fn handle_ruler_input(
+        &mut self,
+        output: &MapOutput,
+        viewport: &MapViewport,
+        backspace: bool,
+        alt: bool,
+        workspace: &WorkspaceState,
+        spatial_cache: &mut SpatialIndexCache,
+    ) {
+        let zoom = viewport.camera.zoom();
+        let snapped_hover = if alt {
+            None
+        } else {
+            output.hover_lonlat.and_then(|ll| {
+                rm_core::snap_polygon_vertex(
+                    workspace,
+                    spatial_cache,
+                    ll,
+                    zoom,
+                    RULER_SNAP_TOLERANCE_PX,
+                )
+            })
+        };
+        self.ruler_snap_vertex = snapped_hover;
+
         // Clique direito encerra a plotagem mantendo a medição já feita.
         if output.secondary_clicked_at.is_some() && self.ruler_plotting {
             self.ruler_plotting = false;
@@ -563,9 +600,19 @@ impl ToolsState {
             self.ruler_points.pop();
         }
 
+        let snap_point = |ll: LonLat, cache: &mut SpatialIndexCache| -> LonLat {
+            if alt {
+                ll
+            } else {
+                rm_core::snap_polygon_vertex(workspace, cache, ll, zoom, RULER_SNAP_TOLERANCE_PX)
+                    .unwrap_or(ll)
+            }
+        };
+
         match self.ruler_mode {
             RulerMode::Line | RulerMode::Polygon => {
                 if let Some(ll) = output.clicked_lonlat {
+                    let snapped = snap_point(ll, spatial_cache);
                     if !self.ruler_plotting {
                         // Novo clique esquerdo inicia uma nova medição.
                         self.clear_ruler();
@@ -573,26 +620,27 @@ impl ToolsState {
                     }
                     if !is_duplicate_screen_point(
                         self.ruler_points.last().copied(),
-                        ll,
+                        snapped,
                         viewport,
                         output.map_rect,
                     ) {
-                        self.ruler_points.push(ll);
+                        self.ruler_points.push(snapped);
                     }
                 }
             }
             RulerMode::Circle => {
-                if let Some(hover_ll) = output.hover_lonlat
+                if let Some(hover_ll) = snapped_hover.or(output.hover_lonlat)
                     && let Some(center) = self.ruler_circle_center
                     && !self.ruler_circle_locked
                 {
                     self.ruler_circle_radius_m = geodesic_distance_and_azimuth(center, hover_ll).0;
                 }
                 if let Some(click_ll) = output.clicked_lonlat {
+                    let snapped = snap_point(click_ll, spatial_cache);
                     if self.ruler_circle_center.is_none() {
                         // Inicia novo círculo: define o centro.
                         self.clear_ruler();
-                        self.ruler_circle_center = Some(click_ll);
+                        self.ruler_circle_center = Some(snapped);
                         self.ruler_circle_radius_m = 0.0;
                         self.ruler_circle_locked = false;
                         self.ruler_plotting = true;
@@ -600,14 +648,14 @@ impl ToolsState {
                         // Trava o raio e finaliza a plotagem.
                         if let Some(center) = self.ruler_circle_center {
                             self.ruler_circle_radius_m =
-                                geodesic_distance_and_azimuth(center, click_ll).0;
+                                geodesic_distance_and_azimuth(center, snapped).0;
                             self.ruler_circle_locked = true;
                             self.ruler_plotting = false;
                         }
                     } else {
                         // Círculo já finalizado: novo clique inicia uma nova medição.
                         self.clear_ruler();
-                        self.ruler_circle_center = Some(click_ll);
+                        self.ruler_circle_center = Some(snapped);
                         self.ruler_circle_radius_m = 0.0;
                         self.ruler_circle_locked = false;
                         self.ruler_plotting = true;
@@ -615,6 +663,8 @@ impl ToolsState {
                 }
             }
         }
+
+        self.ruler_snap_vertex = snapped_hover;
     }
 
     pub fn clear_ruler(&mut self) {
@@ -623,6 +673,7 @@ impl ToolsState {
         self.ruler_circle_center = None;
         self.ruler_circle_radius_m = 0.0;
         self.ruler_circle_locked = false;
+        self.ruler_snap_vertex = None;
     }
 
     /// Renderiza guias visuais de desenho, vértices e régua sobre o mapa.
@@ -687,9 +738,10 @@ impl ToolsState {
         hover_lonlat: Option<LonLat>,
     ) {
         let color = Color32::from_rgb(245, 166, 35);
+        let effective_hover = self.ruler_snap_vertex.or(hover_lonlat);
         // Só desenha o segmento até o cursor enquanto a plotagem está ativa.
         let hover = if self.ruler_plotting {
-            hover_lonlat
+            effective_hover
         } else {
             None
         };
@@ -723,12 +775,16 @@ impl ToolsState {
                     if self.ruler_circle_locked {
                         None
                     } else {
-                        hover_lonlat
+                        effective_hover
                     },
                     self.ruler_circle_locked
                         .then_some(self.ruler_circle_radius_m),
                 );
             }
+        }
+
+        if let Some(snap_ll) = self.ruler_snap_vertex {
+            draw_snap_indicator(painter, viewport.lonlat_to_screen(snap_ll, rect), color);
         }
     }
 
@@ -928,6 +984,7 @@ impl ToolsState {
 
         if !open {
             *active_tool = ActiveTool::Navigate;
+            self.ruler_snap_vertex = None;
         }
         profile_coords
     }
@@ -1306,6 +1363,16 @@ fn draw_circle_overlay(
         &format!("r = {}", format_distance_pt(r)),
         color,
     );
+}
+
+fn draw_snap_indicator(painter: &egui::Painter, pos: Pos2, accent: Color32) {
+    painter.circle_stroke(
+        pos,
+        8.5,
+        Stroke::new(3.0, Color32::from_rgba_unmultiplied(15, 18, 24, 220)),
+    );
+    painter.circle_stroke(pos, 7.5, Stroke::new(2.0, accent));
+    painter.circle_filled(pos, 3.0, Color32::WHITE);
 }
 
 fn draw_badge_label(painter: &egui::Painter, pos: Pos2, text: &str, accent: Color32) {
@@ -1750,10 +1817,118 @@ fn translate_geometry(geom: &Geometry<f64>, dlon: f64, dlat: f64) -> Geometry<f6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rm_crs::LonLat;
+    use geo_types::coord;
+    use rm_core::{CategoryRule, LayerStyle, Symbology};
+    use rm_crs::{LonLat, mercator};
 
     fn test_rect() -> Rect {
         Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0))
+    }
+
+    fn test_viewport(center: LonLat, zoom: f64) -> MapViewport {
+        let mut viewport = MapViewport::default();
+        viewport.camera.set_viewport_size(1000.0, 1000.0);
+        viewport.camera.fly_to(center, zoom);
+        viewport.camera.zoom = zoom;
+        viewport
+    }
+
+    fn offset_px(ll: LonLat, zoom: f64, east_px: f64, south_px: f64) -> LonLat {
+        let world_px = mercator::world_size_px(zoom, 256.0);
+        let (u, v) = mercator::lonlat_to_unit(ll);
+        mercator::unit_to_lonlat(u + east_px / world_px, v + south_px / world_px)
+    }
+
+    fn square_poly(x0: f64, y0: f64, size: f64) -> Geometry<f64> {
+        Geometry::Polygon(Polygon::new(
+            LineString::from(vec![
+                coord! { x: x0, y: y0 },
+                coord! { x: x0 + size, y: y0 },
+                coord! { x: x0 + size, y: y0 - size },
+                coord! { x: x0, y: y0 - size },
+                coord! { x: x0, y: y0 },
+            ]),
+            vec![],
+        ))
+    }
+
+    fn add_test_layer(
+        workspace: &mut WorkspaceState,
+        mut layer: VectorLayer,
+        features: Vec<Feature>,
+    ) {
+        let mut history = CommandHistory::default();
+        layer.features = features;
+        let node_id = NodeId::new();
+        let index = workspace.root_children.len();
+        history.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id,
+                parent: None,
+                index,
+                layer,
+            },
+            workspace,
+        );
+    }
+
+    fn build_snap_workspace() -> WorkspaceState {
+        let mut workspace = WorkspaceState::default();
+
+        let mut visible_layer =
+            VectorLayer::new_empty("Polígonos Visíveis", LayerStyle::preset_for_index(0));
+        visible_layer.symbology = Symbology::Categorized {
+            field: "cat".to_owned(),
+            categories: vec![CategoryRule {
+                value: "Oculta".to_owned(),
+                label: "Oculta".to_owned(),
+                style: visible_layer.style,
+                visible: false,
+            }],
+            default_style: visible_layer.style,
+        };
+
+        let mut visible_poly = Feature::new("Talhão A", square_poly(-47.900, -15.800, 0.005));
+        visible_poly
+            .attributes
+            .insert("cat".to_owned(), AttrValue::Text("Visível".to_owned()));
+
+        let mut hidden_cat_poly =
+            Feature::new("Talhão Oculto", square_poly(-47.860, -15.800, 0.005));
+        hidden_cat_poly
+            .attributes
+            .insert("cat".to_owned(), AttrValue::Text("Oculta".to_owned()));
+
+        let pt_feat = Feature::new(
+            "Ponto Ignorado",
+            Geometry::Point(Point::new(-47.840, -15.800)),
+        );
+        let line_feat = Feature::new(
+            "Linha Ignorada",
+            Geometry::LineString(LineString::from(vec![
+                coord! { x: -47.820, y: -15.800 },
+                coord! { x: -47.815, y: -15.800 },
+            ])),
+        );
+        add_test_layer(
+            &mut workspace,
+            visible_layer,
+            vec![visible_poly, hidden_cat_poly, pt_feat, line_feat],
+        );
+
+        let mut hidden_layer =
+            VectorLayer::new_empty("Camada Oculta", LayerStyle::preset_for_index(1));
+        hidden_layer.visible = false;
+        add_test_layer(
+            &mut workspace,
+            hidden_layer,
+            vec![Feature::new(
+                "Polígono Oculto",
+                square_poly(-47.880, -15.800, 0.005),
+            )],
+        );
+
+        workspace
     }
 
     #[test]
@@ -1764,6 +1939,8 @@ mod tests {
         };
         let mut viewport = MapViewport::default();
         viewport.camera.zoom = 15.0;
+        let mut workspace = WorkspaceState::default();
+        let mut spatial_cache = SpatialIndexCache::default();
 
         // Primeiro clique esquerdo inicia a medição.
         let out = MapOutput {
@@ -1771,7 +1948,14 @@ mod tests {
             clicked_lonlat: Some(LonLat::new(-46.0, -23.0)),
             ..Default::default()
         };
-        tools.handle_ruler_input(&out, &viewport, false);
+        tools.handle_ruler_input(
+            &out,
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
         assert_eq!(tools.ruler_points.len(), 1);
         assert!(tools.ruler_plotting);
 
@@ -1781,7 +1965,14 @@ mod tests {
             clicked_lonlat: Some(LonLat::new(-46.1, -23.1)),
             ..Default::default()
         };
-        tools.handle_ruler_input(&out, &viewport, false);
+        tools.handle_ruler_input(
+            &out,
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
         assert_eq!(tools.ruler_points.len(), 2);
         assert!(tools.ruler_plotting);
 
@@ -1791,7 +1982,14 @@ mod tests {
             secondary_clicked_at: Some(LonLat::new(-46.2, -23.2)),
             ..Default::default()
         };
-        tools.handle_ruler_input(&out, &viewport, false);
+        tools.handle_ruler_input(
+            &out,
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
         assert!(!tools.ruler_plotting);
         assert_eq!(tools.ruler_points.len(), 2);
 
@@ -1801,14 +1999,20 @@ mod tests {
             clicked_lonlat: Some(LonLat::new(-47.0, -24.0)),
             ..Default::default()
         };
-        tools.handle_ruler_input(&out, &viewport, false);
+        tools.handle_ruler_input(
+            &out,
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
         assert!(tools.ruler_plotting);
         assert_eq!(tools.ruler_points.len(), 1);
         assert_eq!(tools.ruler_points[0], LonLat::new(-47.0, -24.0));
 
         // ESC enquanto está plotando: encerra a plotagem mantendo o ponto.
         let mut active_tool = ActiveTool::Ruler;
-        let mut workspace = WorkspaceState::default();
         let places = PlacesPanelState::default();
         tools.handle_escape(&mut active_tool, &mut workspace, &places);
         assert!(!tools.ruler_plotting);
@@ -1832,31 +2036,53 @@ mod tests {
         };
         let mut viewport = MapViewport::default();
         viewport.camera.zoom = 15.0;
+        let mut workspace = WorkspaceState::default();
+        let mut spatial_cache = SpatialIndexCache::default();
 
         let out = MapOutput {
             map_rect: test_rect(),
             clicked_lonlat: Some(LonLat::new(-46.0, -23.0)),
             ..Default::default()
         };
-        tools.handle_ruler_input(&out, &viewport, false);
+        tools.handle_ruler_input(
+            &out,
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
         let out = MapOutput {
             map_rect: test_rect(),
             clicked_lonlat: Some(LonLat::new(-46.1, -23.1)),
             ..Default::default()
         };
-        tools.handle_ruler_input(&out, &viewport, false);
+        tools.handle_ruler_input(
+            &out,
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
         let out = MapOutput {
             map_rect: test_rect(),
             clicked_lonlat: Some(LonLat::new(-46.1, -23.0)),
             ..Default::default()
         };
-        tools.handle_ruler_input(&out, &viewport, false);
+        tools.handle_ruler_input(
+            &out,
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
         assert_eq!(tools.ruler_points.len(), 3);
         assert!(tools.ruler_plotting);
 
         // ESC encerra a plotagem mantendo os pontos.
         let mut active_tool = ActiveTool::Ruler;
-        let mut workspace = WorkspaceState::default();
         let places = PlacesPanelState::default();
         tools.handle_escape(&mut active_tool, &mut workspace, &places);
         assert!(!tools.ruler_plotting);
@@ -1866,5 +2092,326 @@ mod tests {
         tools.handle_escape(&mut active_tool, &mut workspace, &places);
         assert_eq!(tools.ruler_points, [] as [rm_crs::LonLat; 0]);
         assert!(!tools.ruler_plotting);
+    }
+
+    fn click_ruler_at(
+        tools: &mut ToolsState,
+        pt: LonLat,
+        viewport: &MapViewport,
+        workspace: &WorkspaceState,
+        spatial_cache: &mut SpatialIndexCache,
+    ) {
+        tools.handle_ruler_input(
+            &MapOutput {
+                map_rect: test_rect(),
+                hover_lonlat: Some(pt),
+                clicked_lonlat: Some(pt),
+                ..Default::default()
+            },
+            viewport,
+            false,
+            false,
+            workspace,
+            spatial_cache,
+        );
+    }
+
+    #[test]
+    fn regua_snap_linha_e_poligono() {
+        let workspace = build_snap_workspace();
+        let mut spatial_cache = SpatialIndexCache::default();
+        let zoom = 14.0;
+        let v0 = LonLat::new(-47.900, -15.800);
+        let v1 = LonLat::new(-47.900 + 0.005, -15.800);
+        let v2 = LonLat::new(-47.900 + 0.005, -15.800 - 0.005);
+        let viewport = test_viewport(v0, zoom);
+
+        let near_v0 = offset_px(v0, zoom, 6.0, -4.0);
+        let near_v1 = offset_px(v1, zoom, -5.0, 5.0);
+        let near_v2 = offset_px(v2, zoom, 4.0, 6.0);
+
+        // Modo Linha: hover acusa snap antes mesmo do primeiro clique e clique grava v0/v1 exatos.
+        let mut tools = ToolsState {
+            ruler_mode: RulerMode::Line,
+            ..Default::default()
+        };
+        tools.handle_ruler_input(
+            &MapOutput {
+                map_rect: test_rect(),
+                hover_lonlat: Some(near_v0),
+                ..Default::default()
+            },
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
+        assert_eq!(tools.ruler_snap_vertex, Some(v0));
+
+        click_ruler_at(
+            &mut tools,
+            near_v0,
+            &viewport,
+            &workspace,
+            &mut spatial_cache,
+        );
+        click_ruler_at(
+            &mut tools,
+            near_v1,
+            &viewport,
+            &workspace,
+            &mut spatial_cache,
+        );
+        assert_eq!(tools.ruler_points, vec![v0, v1]);
+
+        // Modo Polígono: grava os vértices exatos capturados dentro de 14 px.
+        tools.ruler_mode = RulerMode::Polygon;
+        tools.clear_ruler();
+        assert_eq!(tools.ruler_snap_vertex, None);
+        for pt in [near_v0, near_v1, near_v2] {
+            click_ruler_at(&mut tools, pt, &viewport, &workspace, &mut spatial_cache);
+        }
+        assert_eq!(tools.ruler_points, vec![v0, v1, v2]);
+    }
+
+    #[test]
+    fn regua_snap_circulo_centro_preview_e_raio() {
+        let workspace = build_snap_workspace();
+        let mut spatial_cache = SpatialIndexCache::default();
+        let zoom = 14.0;
+        let v0 = LonLat::new(-47.900, -15.800);
+        let v1 = LonLat::new(-47.900 + 0.005, -15.800);
+        let viewport = test_viewport(v0, zoom);
+
+        let near_v0 = offset_px(v0, zoom, 6.0, -4.0);
+        let near_v1 = offset_px(v1, zoom, -5.0, 5.0);
+
+        let mut tools = ToolsState {
+            ruler_mode: RulerMode::Circle,
+            ..Default::default()
+        };
+        click_ruler_at(
+            &mut tools,
+            near_v0,
+            &viewport,
+            &workspace,
+            &mut spatial_cache,
+        );
+        assert_eq!(tools.ruler_circle_center, Some(v0));
+
+        let expected_radius = geodesic_distance_and_azimuth(v0, v1).0;
+        tools.handle_ruler_input(
+            &MapOutput {
+                map_rect: test_rect(),
+                hover_lonlat: Some(near_v1),
+                ..Default::default()
+            },
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
+        assert!((tools.ruler_circle_radius_m - expected_radius).abs() < 1e-9);
+        assert_eq!(tools.ruler_snap_vertex, Some(v1));
+
+        click_ruler_at(
+            &mut tools,
+            near_v1,
+            &viewport,
+            &workspace,
+            &mut spatial_cache,
+        );
+        assert!((tools.ruler_circle_radius_m - expected_radius).abs() < 1e-9);
+        assert!(!tools.ruler_plotting);
+    }
+
+    struct RulerTestEnv {
+        ctx: egui::Context,
+        tools: ToolsState,
+        active_tool: ActiveTool,
+        workspace: WorkspaceState,
+        history: CommandHistory,
+        places: PlacesPanelState,
+        spatial_cache: SpatialIndexCache,
+        viewport: MapViewport,
+    }
+
+    impl RulerTestEnv {
+        fn step(&mut self, events: Vec<egui::Event>, hover: LonLat, click: Option<LonLat>) {
+            let output = MapOutput {
+                map_rect: test_rect(),
+                hover_lonlat: Some(hover),
+                clicked_lonlat: click,
+                ..Default::default()
+            };
+            let mut out = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(test_rect()),
+                    events,
+                    ..Default::default()
+                },
+                |_ui| {
+                    self.tools.handle_input(
+                        &self.ctx,
+                        &mut self.active_tool,
+                        &output,
+                        &self.viewport,
+                        &mut self.workspace,
+                        &mut self.history,
+                        &mut self.places,
+                        &mut self.spatial_cache,
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn regua_snap_suprimido_com_alt_e_limpo_ao_trocar_ferramenta() {
+        let zoom = 14.0;
+        let v0 = LonLat::new(-47.900, -15.800);
+        let near_v0 = offset_px(v0, zoom, 6.0, 0.0);
+        let mut env = RulerTestEnv {
+            ctx: egui::Context::default(),
+            tools: ToolsState::default(),
+            active_tool: ActiveTool::Ruler,
+            workspace: build_snap_workspace(),
+            history: CommandHistory::default(),
+            places: PlacesPanelState::default(),
+            spatial_cache: SpatialIndexCache::default(),
+            viewport: test_viewport(v0, zoom),
+        };
+
+        // Com Alt pressionado via handle_input: snap é suprimido e grava coordenada crua.
+        env.step(
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT)],
+            near_v0,
+            Some(near_v0),
+        );
+        assert_eq!(env.tools.ruler_snap_vertex, None);
+        assert_eq!(env.tools.ruler_points, vec![near_v0]);
+
+        // Sem Alt: snap é ativado novamente no hover.
+        env.step(
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+            near_v0,
+            None,
+        );
+        assert_eq!(env.tools.ruler_snap_vertex, Some(v0));
+
+        // Trocar de ferramenta limpa ruler_snap_vertex em handle_input e em cancel_active.
+        env.active_tool = ActiveTool::Navigate;
+        env.step(Vec::new(), near_v0, None);
+        assert_eq!(env.tools.ruler_snap_vertex, None);
+
+        env.tools.ruler_snap_vertex = Some(v0);
+        env.tools.cancel_active(&mut env.workspace, &env.places);
+        assert_eq!(env.tools.ruler_snap_vertex, None);
+    }
+
+    #[test]
+    fn regua_snap_ignora_camada_oculta_simbologia_oculta_ponto_linha_e_fora_do_raio() {
+        let workspace = build_snap_workspace();
+        let mut spatial_cache = SpatialIndexCache::default();
+        let zoom = 14.0;
+        let v0 = LonLat::new(-47.900, -15.800);
+        let viewport = test_viewport(v0, zoom);
+
+        let candidates = [
+            // Camada oculta
+            offset_px(LonLat::new(-47.880, -15.800), zoom, 4.0, 0.0),
+            // Categoria de simbologia com visible: false
+            offset_px(LonLat::new(-47.860, -15.800), zoom, 4.0, 0.0),
+            // Geometria Point
+            offset_px(LonLat::new(-47.840, -15.800), zoom, 4.0, 0.0),
+            // Geometria LineString
+            offset_px(LonLat::new(-47.820, -15.800), zoom, 4.0, 0.0),
+            // Polígono visível, porém fora do raio de 14 px
+            offset_px(v0, zoom, 18.0, 0.0),
+        ];
+
+        for pt in candidates {
+            let mut tools = ToolsState::default();
+            tools.handle_ruler_input(
+                &MapOutput {
+                    map_rect: test_rect(),
+                    hover_lonlat: Some(pt),
+                    clicked_lonlat: Some(pt),
+                    ..Default::default()
+                },
+                &viewport,
+                false,
+                false,
+                &workspace,
+                &mut spatial_cache,
+            );
+            assert_eq!(tools.ruler_snap_vertex, None);
+            assert_eq!(tools.ruler_points, vec![pt]);
+        }
+    }
+
+    #[test]
+    fn regua_overlay_desenha_marcador_de_snap_antes_do_primeiro_clique() {
+        let workspace = build_snap_workspace();
+        let mut spatial_cache = SpatialIndexCache::default();
+        let places = PlacesPanelState::default();
+        let zoom = 14.0;
+        let v0 = LonLat::new(-47.900, -15.800);
+        let near_v0 = offset_px(v0, zoom, 6.0, 0.0);
+        let viewport = test_viewport(v0, zoom);
+
+        let mut tools = ToolsState::default();
+        tools.handle_ruler_input(
+            &MapOutput {
+                map_rect: test_rect(),
+                hover_lonlat: Some(near_v0),
+                ..Default::default()
+            },
+            &viewport,
+            false,
+            false,
+            &workspace,
+            &mut spatial_cache,
+        );
+        assert_eq!(tools.ruler_points, [] as [LonLat; 0]);
+        assert_eq!(tools.ruler_snap_vertex, Some(v0));
+
+        let ctx = egui::Context::default();
+        let palette = Palette::new(crate::theme::ThemeMode::Dark, crate::theme::Accent::Blue);
+        let rect = test_rect();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ui| {
+                let painter = ui.painter_at(rect);
+                tools.draw_overlays(
+                    &painter,
+                    &viewport,
+                    rect,
+                    &palette,
+                    ActiveTool::Ruler,
+                    Some(near_v0),
+                    &workspace,
+                    &places,
+                );
+            },
+        );
+        out.textures_delta.clear();
+
+        let expected_pos = viewport.lonlat_to_screen(v0, rect);
+        let snap_circles = out
+            .shapes
+            .iter()
+            .filter(|clipped| matches!(&clipped.shape, egui::epaint::Shape::Circle(c) if c.center.distance(expected_pos) < 0.5))
+            .count();
+        assert!(
+            snap_circles >= 3,
+            "esperava indicador visual com 3 círculos sobre o vértice aderido, encontrou {snap_circles}"
+        );
     }
 }

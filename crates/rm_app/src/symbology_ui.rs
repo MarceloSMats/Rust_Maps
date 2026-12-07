@@ -268,12 +268,16 @@ fn draw_categorized_editor(
         for (idx, rule) in new_categories.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 let _ = idx;
+                changed |= ui
+                    .checkbox(&mut rule.visible, "")
+                    .on_hover_text(strings::SYMBOLOGY_TOGGLE_VISIBLE_HINT)
+                    .changed();
                 changed |= edit_rgba_color(ui, &mut rule.style.stroke_color);
                 changed |= edit_rgba_color(ui, &mut rule.style.fill_color);
                 changed |= edit_rgba_color(ui, &mut rule.style.point_color);
                 let edit = ui.add(
                     TextEdit::singleline(&mut rule.label)
-                        .desired_width(110.0)
+                        .desired_width(96.0)
                         .font(egui::TextStyle::Small),
                 );
                 if edit.changed() {
@@ -475,12 +479,16 @@ fn draw_graduated_legend(
     );
     for cls in classes {
         ui.horizontal(|ui| {
+            changed |= ui
+                .checkbox(&mut cls.visible, "")
+                .on_hover_text(strings::SYMBOLOGY_TOGGLE_VISIBLE_HINT)
+                .changed();
             changed |= edit_rgba_color(ui, &mut cls.style.stroke_color);
             changed |= edit_rgba_color(ui, &mut cls.style.fill_color);
             changed |= edit_rgba_color(ui, &mut cls.style.point_color);
             let edit = ui.add(
                 TextEdit::singleline(&mut cls.label)
-                    .desired_width(110.0)
+                    .desired_width(96.0)
                     .font(egui::TextStyle::Small),
             );
             if edit.changed() {
@@ -605,5 +613,274 @@ fn edit_rgba_color(ui: &mut egui::Ui, color: &mut ColorRgba) -> bool {
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Accent, ThemeMode};
+    use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Shape, vec2};
+    use geo_types::{Geometry, Point};
+    use rm_core::{
+        AttrValue, CategoryRule, Feature, GraduatedClass, LayerStyle, NodeId, TreeNode,
+        TreeNodeKind,
+    };
+
+    fn run_symbology_frame(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        layer_id: LayerId,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let palette = Palette::new(ThemeMode::Dark, Accent::Blue);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(290.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            draw_layer_symbology_and_labels(ui, &palette, workspace, history, layer_id);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn find_text_y(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<f32> {
+        fn walk(shape: &Shape, needle: &str) -> Option<f32> {
+            match shape {
+                Shape::Text(ts) if ts.galley.text().contains(needle) => {
+                    Some(ts.pos.y + ts.galley.size().y * 0.5)
+                }
+                Shape::Vec(children) => children.iter().find_map(|s| walk(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| walk(&cs.shape, needle))
+    }
+
+    fn find_checkbox_center_for_row(
+        shapes: &[egui::epaint::ClippedShape],
+        row_label: &str,
+    ) -> Option<Pos2> {
+        fn collect(shape: &Shape, row_y: f32, out: &mut Vec<Rect>) {
+            match shape {
+                Shape::Rect(rs) => {
+                    let w = rs.rect.width();
+                    let h = rs.rect.height();
+                    if (w - h).abs() < 1.5
+                        && (10.0..=22.0).contains(&w)
+                        && (rs.rect.center().y - row_y).abs() < 12.0
+                    {
+                        out.push(rs.rect);
+                    }
+                }
+                Shape::Vec(children) => {
+                    for s in children {
+                        collect(s, row_y, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let row_y = find_text_y(shapes, row_label)?;
+        let mut candidates: Vec<Rect> = Vec::new();
+        for cs in shapes {
+            collect(&cs.shape, row_y, &mut candidates);
+        }
+        candidates
+            .into_iter()
+            .min_by(|a, b| a.min.x.total_cmp(&b.min.x))
+            .map(|r| r.center())
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        pos: Pos2,
+        workspace: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        layer_id: LayerId,
+    ) {
+        run_symbology_frame(
+            ctx,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            workspace,
+            history,
+            layer_id,
+        );
+        run_symbology_frame(
+            ctx,
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            workspace,
+            history,
+            layer_id,
+        );
+    }
+
+    fn setup_workspace_with_layer(symbology: Symbology) -> (WorkspaceState, LayerId) {
+        let mut workspace = WorkspaceState::default();
+        let mut layer = VectorLayer::new_empty("Camada Teste", LayerStyle::preset_for_index(0));
+        let mut f1 = Feature::new("Ponto A", Geometry::Point(Point::new(-47.88, -15.79)));
+        f1.attributes
+            .insert("tipo".to_owned(), AttrValue::Text("A".to_owned()));
+        f1.attributes
+            .insert("valor".to_owned(), AttrValue::Float(10.0));
+        let mut f2 = Feature::new("Ponto B", Geometry::Point(Point::new(-47.87, -15.78)));
+        f2.attributes
+            .insert("tipo".to_owned(), AttrValue::Text("B".to_owned()));
+        f2.attributes
+            .insert("valor".to_owned(), AttrValue::Float(90.0));
+        layer.features.push(f1);
+        layer.features.push(f2);
+        layer.symbology = symbology;
+
+        let lid = layer.id;
+        let nid = NodeId::new();
+        workspace.layers.insert(lid, layer);
+        workspace.nodes.insert(
+            nid,
+            TreeNode {
+                id: nid,
+                parent: None,
+                kind: TreeNodeKind::Layer(lid),
+            },
+        );
+        workspace.root_children.push(nid);
+        (workspace, lid)
+    }
+
+    #[test]
+    fn toggle_visibilidade_categoria_altera_dirty_e_suporta_undo_redo() {
+        assert_eq!(strings::STATUS_IMPORTING, "Importando polígonos…");
+
+        let sym = Symbology::Categorized {
+            field: "tipo".to_owned(),
+            categories: vec![
+                CategoryRule {
+                    value: "A".to_owned(),
+                    label: "Cat Alfa".to_owned(),
+                    style: LayerStyle::preset_for_index(0),
+                    visible: true,
+                },
+                CategoryRule {
+                    value: "B".to_owned(),
+                    label: "Cat Beta".to_owned(),
+                    style: LayerStyle::preset_for_index(1),
+                    visible: true,
+                },
+            ],
+            default_style: LayerStyle::preset_for_index(0),
+        };
+        let (mut workspace, lid) = setup_workspace_with_layer(sym);
+        let mut history = CommandHistory::default();
+        let ctx = egui::Context::default();
+
+        // Primeiro frame para estabilizar layout e encontrar o checkbox da primeira categoria.
+        let _ = run_symbology_frame(&ctx, Vec::new(), &mut workspace, &mut history, lid);
+        let shapes = run_symbology_frame(&ctx, Vec::new(), &mut workspace, &mut history, lid);
+        let cb_pos = find_checkbox_center_for_row(&shapes, "Cat Alfa")
+            .expect("checkbox da categoria Cat Alfa");
+
+        assert!(!history.take_dirty());
+        click_at(&ctx, cb_pos, &mut workspace, &mut history, lid);
+
+        assert!(history.take_dirty());
+        let Symbology::Categorized { categories, .. } = &workspace.layers[&lid].symbology else {
+            panic!("esperava simbologia categorizada");
+        };
+        assert!(!categories[0].visible);
+        assert!(categories[1].visible);
+
+        assert!(history.undo(&mut workspace));
+        let Symbology::Categorized { categories, .. } = &workspace.layers[&lid].symbology else {
+            panic!("esperava simbologia categorizada");
+        };
+        assert!(categories[0].visible);
+
+        assert!(history.redo(&mut workspace));
+        let Symbology::Categorized { categories, .. } = &workspace.layers[&lid].symbology else {
+            panic!("esperava simbologia categorizada");
+        };
+        assert!(!categories[0].visible);
+    }
+
+    #[test]
+    fn toggle_visibilidade_graduada_altera_dirty_e_suporta_undo_redo() {
+        let sym = Symbology::Graduated {
+            field: "valor".to_owned(),
+            method: ClassificationMethod::EqualInterval,
+            ramp: ColorRamp::Viridis,
+            classes: vec![
+                GraduatedClass {
+                    min: 0.0,
+                    max: 50.0,
+                    label: "Faixa Baixa".to_owned(),
+                    style: LayerStyle::preset_for_index(0),
+                    visible: true,
+                },
+                GraduatedClass {
+                    min: 50.0,
+                    max: 100.0,
+                    label: "Faixa Alta".to_owned(),
+                    style: LayerStyle::preset_for_index(1),
+                    visible: true,
+                },
+            ],
+            default_style: LayerStyle::preset_for_index(0),
+        };
+        let (mut workspace, lid) = setup_workspace_with_layer(sym);
+        let mut history = CommandHistory::default();
+        let ctx = egui::Context::default();
+
+        let _ = run_symbology_frame(&ctx, Vec::new(), &mut workspace, &mut history, lid);
+        let shapes = run_symbology_frame(&ctx, Vec::new(), &mut workspace, &mut history, lid);
+        let cb_pos = find_checkbox_center_for_row(&shapes, "Faixa Baixa")
+            .expect("checkbox da classe Faixa Baixa");
+
+        assert!(!history.take_dirty());
+        click_at(&ctx, cb_pos, &mut workspace, &mut history, lid);
+
+        assert!(history.take_dirty());
+        let Symbology::Graduated { classes, .. } = &workspace.layers[&lid].symbology else {
+            panic!("esperava simbologia graduada");
+        };
+        assert!(!classes[0].visible);
+        assert!(classes[1].visible);
+
+        assert!(history.undo(&mut workspace));
+        let Symbology::Graduated { classes, .. } = &workspace.layers[&lid].symbology else {
+            panic!("esperava simbologia graduada");
+        };
+        assert!(classes[0].visible);
+
+        assert!(history.redo(&mut workspace));
+        let Symbology::Graduated { classes, .. } = &workspace.layers[&lid].symbology else {
+            panic!("esperava simbologia graduada");
+        };
+        assert!(!classes[0].visible);
+    }
+
+    #[test]
+    fn strings_pt_br_simbologia_e_regua_atualizadas() {
+        assert_eq!(strings::STATUS_IMPORTING, "Importando polígonos…");
+        assert!(strings::RULER_HINT.contains("Alt"));
+        assert_eq!(
+            strings::SYMBOLOGY_TOGGLE_VISIBLE_HINT,
+            "Mostrar ou ocultar esta legenda no mapa"
+        );
     }
 }

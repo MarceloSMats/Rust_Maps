@@ -36,8 +36,9 @@ use rm_core::{
 use rm_crs::{CoordFormat, LonLat, TileCoord, format_lonlat};
 use rm_geom::{format_area_pt, format_distance_pt, geodesic_geometry_metrics};
 use rm_io::{
-    FileInspection, ImportError, ImportResult, KmlOptions, ShapefileOptions, import_csv,
-    import_gpkg, import_kml_or_kmz, import_shapefile, import_shapefile_zip, inspect_file,
+    FileInspection, ImportError, ImportProgress, ImportResult, KmlOptions, ShapefileOptions,
+    import_csv_with_progress, import_gpkg_with_progress, import_kml_or_kmz_with_progress,
+    import_shapefile_with_progress, import_shapefile_zip_with_progress, inspect_file,
 };
 use rm_raster::{
     GeoTiffDataset, RasterLayerConfig, RasterRenderStyle, RasterTileEngine, RasterTileEvent,
@@ -52,7 +53,7 @@ use rm_tiles::{
     static_metadata_for_source,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,6 +93,7 @@ enum TileState {
 }
 
 struct ImportDoneEvent {
+    job_id: u64,
     source_name: String,
     result: Result<ImportResult, ImportError>,
 }
@@ -169,7 +171,8 @@ pub struct RustMapsApp {
     pending_files: VecDeque<(PathBuf, bool)>,
     import_tx: Sender<ImportDoneEvent>,
     import_rx: Receiver<ImportDoneEvent>,
-    importing_count: usize,
+    import_job_seq: u64,
+    active_imports: BTreeMap<u64, ImportProgress>,
     import_notice: Option<(String, bool)>,
     tools: ToolsState,
     attribute_table: AttributeTableState,
@@ -267,7 +270,8 @@ impl RustMapsApp {
             pending_files: VecDeque::new(),
             import_tx,
             import_rx,
-            importing_count: 0,
+            import_job_seq: 0,
+            active_imports: BTreeMap::new(),
             import_notice: None,
             tools: ToolsState::default(),
             attribute_table: AttributeTableState::default(),
@@ -332,7 +336,8 @@ impl RustMapsApp {
             pending_files: VecDeque::new(),
             import_tx,
             import_rx,
-            importing_count: 0,
+            import_job_seq: 0,
+            active_imports: BTreeMap::new(),
             import_notice: None,
             tools: ToolsState::default(),
             attribute_table: AttributeTableState::default(),
@@ -2140,13 +2145,17 @@ impl RustMapsApp {
                     );
                     ui.separator();
                     self.draw_imagery_date_indicator(ui, palette);
-                    if self.importing_count > 0 {
+                    if let Some(fraction) = self.active_import_progress() {
                         ui.separator();
-                        ui.add(egui::Spinner::new().size(13.0));
                         ui.label(
                             RichText::new(strings::STATUS_IMPORTING)
                                 .small()
                                 .color(palette.accent),
+                        );
+                        ui.add(
+                            egui::ProgressBar::new(fraction)
+                                .desired_width(110.0)
+                                .desired_height(12.0),
                         );
                     }
 
@@ -3180,6 +3189,29 @@ impl RustMapsApp {
         }
     }
 
+    fn next_import_progress(&mut self, ctx: &egui::Context) -> (u64, ImportProgress) {
+        self.import_job_seq = self.import_job_seq.wrapping_add(1);
+        let job_id = self.import_job_seq;
+        let ctx_notify = ctx.clone();
+        let progress = ImportProgress::with_notifier(move || ctx_notify.request_repaint());
+        self.active_imports.insert(job_id, progress.clone());
+        (job_id, progress)
+    }
+
+    fn active_import_progress(&self) -> Option<f32> {
+        if self.active_imports.is_empty() {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let count = self.active_imports.len() as f32;
+        let sum: f32 = self
+            .active_imports
+            .values()
+            .map(|p| p.fraction().clamp(0.0, 1.0))
+            .sum();
+        Some((sum / count).clamp(0.0, 1.0))
+    }
+
     fn spawn_kml_import(&mut self, path: PathBuf, layer_name: String, ctx: &egui::Context) {
         let tx = self.import_tx.clone();
         let ctx_clone = ctx.clone();
@@ -3189,15 +3221,16 @@ impl RustMapsApp {
             .and_then(|s| s.to_str())
             .unwrap_or("KML")
             .to_owned();
-        self.importing_count += 1;
+        let (job_id, progress) = self.next_import_progress(ctx);
 
         std::thread::spawn(move || {
             let options = KmlOptions {
                 style_index,
                 layer_name: Some(layer_name),
             };
-            let result = import_kml_or_kmz(&path, &options);
+            let result = import_kml_or_kmz_with_progress(&path, &options, Some(&progress));
             let _ = tx.send(ImportDoneEvent {
+                job_id,
                 source_name,
                 result,
             });
@@ -3218,18 +3251,25 @@ impl RustMapsApp {
                 .unwrap_or("arquivo")
                 .to_owned(),
         };
-        self.importing_count += 1;
+        let (job_id, progress) = self.next_import_progress(ctx);
 
         std::thread::spawn(move || {
             let result = match req {
-                ImportRequest::Shapefile { path, options } => import_shapefile(&path, &options),
-                ImportRequest::ShapefileZip { path, options } => {
-                    import_shapefile_zip(&path, &options)
+                ImportRequest::Shapefile { path, options } => {
+                    import_shapefile_with_progress(&path, &options, Some(&progress))
                 }
-                ImportRequest::GeoPackage { path, options } => import_gpkg(&path, &options),
-                ImportRequest::Csv { path, options } => import_csv(&path, &options),
+                ImportRequest::ShapefileZip { path, options } => {
+                    import_shapefile_zip_with_progress(&path, &options, Some(&progress))
+                }
+                ImportRequest::GeoPackage { path, options } => {
+                    import_gpkg_with_progress(&path, &options, Some(&progress))
+                }
+                ImportRequest::Csv { path, options } => {
+                    import_csv_with_progress(&path, &options, Some(&progress))
+                }
             };
             let _ = tx.send(ImportDoneEvent {
+                job_id,
                 source_name,
                 result,
             });
@@ -3239,7 +3279,7 @@ impl RustMapsApp {
 
     fn drain_import_events(&mut self) {
         while let Ok(ev) = self.import_rx.try_recv() {
-            self.importing_count = self.importing_count.saturating_sub(1);
+            self.active_imports.remove(&ev.job_id);
             match ev.result {
                 Ok(result) => {
                     let stats = result.stats.clone();
@@ -4514,5 +4554,109 @@ mod tests {
         let shapes_utm = run_frame(&ctx, &mut app, Vec::new());
         assert!(find_text_center(&shapes_utm, "23S").is_some());
         assert_eq!(CoordFormat::ALL.len(), 3);
+    }
+
+    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(ts) => out.push(ts.galley.text().to_owned()),
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        walk(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            walk(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    fn sample_import_result() -> ImportResult {
+        let layer = WorkspaceState::create_sample_layer("Importada", 0);
+        let node_id = rm_core::NodeId::new();
+        ImportResult {
+            root_node: node_id,
+            nodes: vec![rm_core::TreeNode {
+                id: node_id,
+                parent: None,
+                kind: rm_core::TreeNodeKind::Layer(layer.id),
+            }],
+            layers: vec![layer],
+            warnings: Vec::new(),
+            stats: rm_io::ImportStats {
+                feature_count: 1,
+                layer_count: 1,
+                skipped_count: 0,
+                source_crs_label: "EPSG:4326".to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn barra_status_progresso_importacao_headless() {
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        assert_eq!(app.active_import_progress(), None);
+
+        let (job_1, progress_1) = app.next_import_progress(&ctx);
+        progress_1.set_fraction(0.4);
+        assert!((app.active_import_progress().unwrap() - 0.4).abs() < 1e-3);
+
+        let (job_2, progress_2) = app.next_import_progress(&ctx);
+        assert_ne!(job_1, job_2);
+        progress_2.set_fraction(0.8);
+        assert!((app.active_import_progress().unwrap() - 0.6).abs() < 1e-3);
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+        assert_ne!(out.shapes.len(), 0);
+        out.textures_delta.clear();
+        let texts = collect_shape_texts(&out.shapes);
+        assert!(
+            texts.iter().any(|t| t.contains(strings::STATUS_IMPORTING)),
+            "esperado label de importação na barra de status: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains('%')),
+            "barra simples não deve exibir porcentagem: {texts:?}"
+        );
+
+        app.import_tx
+            .send(ImportDoneEvent {
+                job_id: job_1,
+                source_name: "ok.shp".to_owned(),
+                result: Ok(sample_import_result()),
+            })
+            .unwrap();
+        let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+        out.textures_delta.clear();
+        assert!((app.active_import_progress().unwrap() - 0.8).abs() < 1e-3);
+
+        app.import_tx
+            .send(ImportDoneEvent {
+                job_id: job_2,
+                source_name: "falha.shp".to_owned(),
+                result: Err(ImportError::EmptyResult),
+            })
+            .unwrap();
+        let mut out = ctx.run_ui(raw, |ui| app.draw_ui(ui));
+        out.textures_delta.clear();
+        assert_eq!(app.active_import_progress(), None);
+        let texts_after = collect_shape_texts(&out.shapes);
+        assert!(
+            !texts_after
+                .iter()
+                .any(|t| t.contains(strings::STATUS_IMPORTING))
+        );
     }
 }
