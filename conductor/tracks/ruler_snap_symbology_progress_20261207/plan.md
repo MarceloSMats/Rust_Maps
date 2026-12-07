@@ -1,6 +1,6 @@
 # Plano de Implementação — Snap na Régua, Toggle por Legenda na Simbologia e Progresso de Importação
 
-## Fase 1: Fundações de Domínio, Renderização, Persistência, Exportação e Progresso de I/O (`rm_core`, `rm_render`, `rm_store`, `rm_export`, `rm_io`)
+## Fase 1: Fundações de Domínio, Renderização, Persistência, Exportação e Progresso de I/O (`rm_core`, `rm_render`, `rm_store`, `rm_export`, `rm_io`) [checkpoint: 334c494]
 
 - [x] Task: Adicionar visibilidade por categoria/faixa em `rm_core` e persistência retrocompatível em `rm_store` (8512aae)
   - [x] Escrever testes unitários em `rm_core` cobrindo `CategoryRule.visible` e `GraduatedClass.visible` (padrão `true`, desserialização legada sem o campo), `Symbology::is_feature_visible` / `VectorLayer::is_feature_visible`, e exclusão de feições de classes ocultas no picking (`picking.rs`).
@@ -21,21 +21,21 @@
   - [x] Criar `ImportProgress` (handle leve baseado em `Arc<AtomicU32>` com fração normalizada `0.0..=1.0` e throttling sem alocações por feição) e variantes/opções compatíveis em `shp.rs`, `gpkg.rs`, `csv_io.rs` e `kml.rs`.
   - [x] Validar `cargo test -p rm_io` garantindo 100% de compatibilidade com a API atual e sem regressão de desempenho.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 2: Interface (`rm_app`), Testes Headless e Orçamento de Release
 
-- [ ] Task: Incluir toggles por legenda na simbologia (`symbology_ui.rs`) e filtrar rótulos (`labels.rs`)
+- [~] Task: Incluir toggles por legenda na simbologia (`symbology_ui.rs`) e filtrar rótulos (`labels.rs`)
   - [ ] Escrever testes headless em `rm_app` validando alternância de toggle em simbologia Categorizada e Graduada (com Undo/Redo e marcação de `dirty`) e supressão de rótulos para feições de classes ocultas.
   - [ ] Adicionar strings PT-BR em `crates/rm_app/src/strings.rs`, checkbox/toggle por linha de legenda em `crates/rm_app/src/symbology_ui.rs` e filtro `layer.is_feature_visible(feat)` em `crates/rm_app/src/labels.rs`.
   - [ ] Validar `cargo test -p rm_app`.
 
-- [ ] Task: Implementar aderência (snap) de vértices de polígonos na Régua Geodésica (`draw_tools.rs` e `app.rs`)
+- [~] Task: Implementar aderência (snap) de vértices de polígonos na Régua Geodésica (`draw_tools.rs` e `app.rs`)
   - [ ] Escrever testes unitários e headless em `rm_app` validando: captura de vértice de polígono visível dentro de ~14 px nos modos Linha/Polígono/Círculo, supressão ao segurar `Alt`, ausência de snap em camadas/classes ocultas e gravação da coordenada exata do vértice ao clicar.
   - [ ] Integrar busca de vértice candidato via R-Tree (`rm_core`) + projeção em tela no `draw_tools.rs` e `app.rs`, renderizando marcador visual de aderência sobre o vértice capturado.
   - [ ] Validar `cargo test -p rm_app`.
 
-- [ ] Task: Exibir barra de progresso simples ao lado de `"Importando polígonos…"` na barra de status (`app.rs` e `strings.rs`)
+- [~] Task: Exibir barra de progresso simples ao lado de `"Importando polígonos…"` na barra de status (`app.rs` e `strings.rs`)
   - [ ] Escrever teste headless em `rm_app` validando exibição do texto `"Importando polígonos…"` com `ProgressBar` durante importação ativa, atualização de fração (incluindo múltiplas importações simultâneas) e remoção imediata ao concluir.
   - [ ] Atualizar `strings::STATUS_IMPORTING` para `"Importando polígonos…"`, conectar `ImportProgress` nas threads `spawn_import_request` e `spawn_kml_import` (com `ctx.request_repaint()` controlado) e renderizar `egui::ProgressBar` compacta sem contagem numérica na barra de status.
   - [ ] Validar `cargo test -p rm_app`.
