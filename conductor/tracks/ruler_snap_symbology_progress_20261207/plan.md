@@ -25,23 +25,23 @@
 
 ## Fase 2: Interface (`rm_app`), Testes Headless e Orçamento de Release
 
-- [~] Task: Incluir toggles por legenda na simbologia (`symbology_ui.rs`) e filtrar rótulos (`labels.rs`)
-  - [ ] Escrever testes headless em `rm_app` validando alternância de toggle em simbologia Categorizada e Graduada (com Undo/Redo e marcação de `dirty`) e supressão de rótulos para feições de classes ocultas.
-  - [ ] Adicionar strings PT-BR em `crates/rm_app/src/strings.rs`, checkbox/toggle por linha de legenda em `crates/rm_app/src/symbology_ui.rs` e filtro `layer.is_feature_visible(feat)` em `crates/rm_app/src/labels.rs`.
-  - [ ] Validar `cargo test -p rm_app`.
+- [x] Task: Incluir toggles por legenda na simbologia (`symbology_ui.rs`) e filtrar rótulos (`labels.rs`) (6ba950d)
+  - [x] Escrever testes headless em `rm_app` validando alternância de toggle em simbologia Categorizada e Graduada (com Undo/Redo e marcação de `dirty`) e supressão de rótulos para feições de classes ocultas.
+  - [x] Adicionar strings PT-BR em `crates/rm_app/src/strings.rs`, checkbox/toggle por linha de legenda em `crates/rm_app/src/symbology_ui.rs` e filtro `layer.is_feature_visible(feat)` em `crates/rm_app/src/labels.rs`.
+  - [x] Validar `cargo test -p rm_app`.
 
-- [~] Task: Implementar aderência (snap) de vértices de polígonos na Régua Geodésica (`draw_tools.rs` e `app.rs`)
-  - [ ] Escrever testes unitários e headless em `rm_app` validando: captura de vértice de polígono visível dentro de ~14 px nos modos Linha/Polígono/Círculo, supressão ao segurar `Alt`, ausência de snap em camadas/classes ocultas e gravação da coordenada exata do vértice ao clicar.
-  - [ ] Integrar busca de vértice candidato via R-Tree (`rm_core`) + projeção em tela no `draw_tools.rs` e `app.rs`, renderizando marcador visual de aderência sobre o vértice capturado.
-  - [ ] Validar `cargo test -p rm_app`.
+- [x] Task: Implementar aderência (snap) de vértices de polígonos na Régua Geodésica (`draw_tools.rs` e `app.rs`) (6ba950d)
+  - [x] Escrever testes unitários e headless em `rm_app` validando: captura de vértice de polígono visível dentro de ~14 px nos modos Linha/Polígono/Círculo, supressão ao segurar `Alt`, ausência de snap em camadas/classes ocultas e gravação da coordenada exata do vértice ao clicar.
+  - [x] Integrar busca de vértice candidato via R-Tree (`rm_core`) + projeção em tela no `draw_tools.rs` e `app.rs`, renderizando marcador visual de aderência sobre o vértice capturado.
+  - [x] Validar `cargo test -p rm_app`.
 
-- [~] Task: Exibir barra de progresso simples ao lado de `"Importando polígonos…"` na barra de status (`app.rs` e `strings.rs`)
-  - [ ] Escrever teste headless em `rm_app` validando exibição do texto `"Importando polígonos…"` com `ProgressBar` durante importação ativa, atualização de fração (incluindo múltiplas importações simultâneas) e remoção imediata ao concluir.
-  - [ ] Atualizar `strings::STATUS_IMPORTING` para `"Importando polígonos…"`, conectar `ImportProgress` nas threads `spawn_import_request` e `spawn_kml_import` (com `ctx.request_repaint()` controlado) e renderizar `egui::ProgressBar` compacta sem contagem numérica na barra de status.
-  - [ ] Validar `cargo test -p rm_app`.
+- [x] Task: Exibir barra de progresso simples ao lado de `"Importando polígonos…"` na barra de status (`app.rs` e `strings.rs`) (6ba950d)
+  - [x] Escrever teste headless em `rm_app` validando exibição do texto `"Importando polígonos…"` com `ProgressBar` durante importação ativa, atualização de fração (incluindo múltiplas importações simultâneas) e remoção imediata ao concluir.
+  - [x] Atualizar `strings::STATUS_IMPORTING` para `"Importando polígonos…"`, conectar `ImportProgress` nas threads `spawn_import_request` e `spawn_kml_import` (com `ctx.request_repaint()` controlado) e renderizar `egui::ProgressBar` compacta sem contagem numérica na barra de status.
+  - [x] Validar `cargo test -p rm_app`.
 
-- [ ] Task: Verificação final do workspace e orçamento de release
-  - [ ] Executar `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `powershell -ExecutionPolicy Bypass -File .\scripts\verify-release-budget.ps1 -SkipBuild`.
-  - [ ] Conferir atendimento integral de todos os critérios de aceite da `spec.md`.
+- [x] Task: Verificação final do workspace e orçamento de release (6ba950d)
+  - [x] Executar `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `powershell -ExecutionPolicy Bypass -File .\scripts\verify-release-budget.ps1 -SkipBuild`.
+  - [x] Conferir atendimento integral de todos os critérios de aceite da `spec.md`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
