@@ -2,10 +2,10 @@
 
 ## Fase 1: Formatação UTM em `rm_crs` e Integração com Exportação/Busca
 
-- [ ] Task: Implementar `CoordFormat::Utm`, `CoordFormat::next()` e formatação UTM direta em `rm_crs`
-  - [ ] Escrever testes unitários (Red) em `crates/rm_crs/src/format.rs` cobrindo: `CoordFormat::ALL` contendo 3 formatos (`DecimalDegrees`, `Dms`, `Utm`), ciclo `next()` (`GD → GMS → UTM → GD`), precisão `< 0,05 m` da formatação UTM comparada a `Reprojector::from_wgs84` no hemisfério Sul (São Paulo `23S`, Brasília `23S`), hemisfério Norte (Boa Vista `20N`, Londres `30N`, Tóquio `54N`), limites de zona (`-180°` / `+180°`), e fallback seguro fora da faixa UTM (`lat < -80°` ou `lat > 84°`) sem `NaN`.
-  - [ ] Implementar a variante `CoordFormat::Utm`, `CoordFormat::ALL`, `CoordFormat::label()`, `CoordFormat::next()` e a projeção Transversa de Mercator WGS 84 direta (sem alocação de `Proj` por chamada) em `crates/rm_crs/src/format.rs`.
-  - [ ] Refatorar e confirmar passagem de `cargo test -p rm_crs` e `cargo clippy -p rm_crs --all-targets -- -D warnings`.
+- [x] Task: Implementar `CoordFormat::Utm`, `CoordFormat::next()` e formatação UTM direta em `rm_crs` (cf75f8f)
+  - [x] Escrever testes unitários (Red) em `crates/rm_crs/src/format.rs` cobrindo: `CoordFormat::ALL` contendo 3 formatos (`DecimalDegrees`, `Dms`, `Utm`), ciclo `next()` (`GD → GMS → UTM → GD`), precisão `< 0,05 m` da formatação UTM comparada a `Reprojector::from_wgs84` no hemisfério Sul (São Paulo `23S`, Brasília `23S`), hemisfério Norte (Boa Vista `20N`, Londres `30N`, Tóquio `54N`), limites de zona (`-180°` / `+180°`), e fallback seguro fora da faixa UTM (`lat < -80°` ou `lat > 84°`) sem `NaN`.
+  - [x] Implementar a variante `CoordFormat::Utm`, `CoordFormat::ALL`, `CoordFormat::label()`, `CoordFormat::next()` e a projeção Transversa de Mercator WGS 84 direta (sem alocação de `Proj` por chamada) em `crates/rm_crs/src/format.rs`.
+  - [x] Refatorar e confirmar passagem de `cargo test -p rm_crs` e `cargo clippy -p rm_crs --all-targets -- -D warnings`.
 
 - [ ] Task: Validar roundtrip UTM na busca (`parse_coord.rs`) e renderização na exportação cartográfica (`rm_export`)
   - [ ] Escrever testes unitários (Red/Verificação) em `crates/rm_app/src/parse_coord.rs` (garantindo que a saída de `format_lonlat(ll, CoordFormat::Utm)` seja reinterpretada por `parse_coord_query` com precisão `< 1e-4°`) e em `crates/rm_export/src/lib.rs` (garantindo que o layout cartográfico renderize com `CoordFormat::Utm` sem pânico).
