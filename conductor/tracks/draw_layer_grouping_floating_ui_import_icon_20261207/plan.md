@@ -2,10 +2,10 @@
 
 ## Fase 1: Comando Atômico de Agrupamento e Fluxo de Salvamento de Desenhos/Régua (`rm_core`, `rm_app`)
 
-- [ ] Task: Adicionar comando atômico `WorkspaceCommand::GroupNewLayerInFolder` em `rm_core`
-  - [ ] Escrever testes unitários em `crates/rm_core/src/command.rs` cobrindo: agrupamento de camada existente na raiz com nova camada em uma nova pasta na mesma posição, agrupamento de camada já aninhada dentro de outra pasta, validação contra alvo inexistente ou pasta (retornando `None`), e ciclo completo `apply` → `revert` (`Ctrl+Z`) → `apply` (`Ctrl+Y`) preservando ordem, pais e camadas.
-  - [ ] Implementar o variante `WorkspaceCommand::GroupNewLayerInFolder`, construtor `WorkspaceCommand::group_new_layer_in_folder`, `apply` e `revert` em `crates/rm_core/src/command.rs`.
-  - [ ] Validar com `. .\activate.ps1; cargo test -p rm_core`.
+- [x] Task: Adicionar comando atômico `WorkspaceCommand::GroupNewLayerInFolder` em `rm_core` (ea9d7b1)
+  - [x] Escrever testes unitários em `crates/rm_core/src/command.rs` cobrindo: agrupamento de camada existente na raiz com nova camada em uma nova pasta na mesma posição, agrupamento de camada já aninhada dentro de outra pasta, validação contra alvo inexistente ou pasta (retornando `None`), e ciclo completo `apply` → `revert` (`Ctrl+Z`) → `apply` (`Ctrl+Y`) preservando ordem, pais e camadas.
+  - [x] Implementar o variante `WorkspaceCommand::GroupNewLayerInFolder`, construtor `WorkspaceCommand::group_new_layer_in_folder`, `apply` e `revert` em `crates/rm_core/src/command.rs`.
+  - [x] Validar com `. .\activate.ps1; cargo test -p rm_core`.
 
 - [ ] Task: Atualizar salvamento de desenhos e medições em `crates/rm_app/src/draw_tools.rs`
   - [ ] Escrever testes unitários/headless em `crates/rm_app/src/draw_tools.rs` cobrindo:
