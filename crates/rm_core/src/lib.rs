@@ -704,6 +704,21 @@ mod tests {
         assert!(!invalid_cmd.apply(&mut state));
         assert_eq!(state.root_children, vec![folder_a]);
         assert_eq!(state.children_of(Some(folder_a)), &[layer_in_a]);
+
+        let other = make_test_layer_node(&mut state, &mut history, None, 1, "Outra");
+        let stale_parent_cmd = WorkspaceCommand::GroupNodesInFolder {
+            folder_id: NodeId::new(),
+            folder_name: "Desatualizado".to_owned(),
+            target_id: layer_in_a,
+            target_parent: None,
+            target_index: 0,
+            dragged_id: other,
+            dragged_parent: None,
+            dragged_index: 1,
+        };
+        assert!(!stale_parent_cmd.apply(&mut state));
+        assert_eq!(state.root_children, vec![folder_a, other]);
+        assert_eq!(state.children_of(Some(folder_a)), &[layer_in_a]);
     }
 
     #[test]

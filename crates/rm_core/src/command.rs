@@ -840,6 +840,8 @@ fn group_nodes_in_folder_apply(
         || !state.nodes.contains_key(&dragged_id)
         || state.is_descendant(target_id, dragged_id)
         || state.is_descendant(dragged_id, target_id)
+        || !state.children_of(dragged_parent).contains(&dragged_id)
+        || !state.children_of(target_parent).contains(&target_id)
     {
         return false;
     }

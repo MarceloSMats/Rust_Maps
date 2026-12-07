@@ -63,7 +63,7 @@ impl PlacesPanelState {
 }
 
 /// Renderiza toda a aba "Lugares".
-#[allow(clippy::collapsible_if, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 pub fn show_places_tab(
     ui: &mut egui::Ui,
     palette: &Palette,
@@ -748,7 +748,6 @@ fn draw_node_label_or_rename(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_node_context_menu(
     ui: &mut egui::Ui,
     state: &mut PlacesPanelState,
@@ -1660,7 +1659,7 @@ fn draw_delete_confirm_modal(
             });
         });
 
-    if modal_was_open {
+    if modal_was_open && !ctx.egui_wants_keyboard_input() {
         let (esc, enter) = ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::Enter)));
         if esc {
             cancel_delete = true;
