@@ -92,6 +92,15 @@ pub enum WorkspaceCommand {
         dragged_parent: Option<NodeId>,
         dragged_index: usize,
     },
+    GroupNewLayerInFolder {
+        folder_id: NodeId,
+        folder_name: String,
+        target_id: NodeId,
+        target_parent: Option<NodeId>,
+        target_index: usize,
+        new_node_id: NodeId,
+        layer: VectorLayer,
+    },
     DeleteNode {
         snapshot: SubtreeSnapshot,
     },
@@ -300,6 +309,39 @@ impl WorkspaceCommand {
         })
     }
 
+    /// Cria comando atômico para agrupar uma camada existente (`target_id`) com uma nova camada
+    /// dentro de uma nova pasta inserida na posição original de `target_id`. Retorna `None` se
+    /// `target_id` não existir ou não for uma camada.
+    #[must_use]
+    pub fn group_new_layer_in_folder(
+        state: &WorkspaceState,
+        target_id: NodeId,
+        folder_id: NodeId,
+        folder_name: impl Into<String>,
+        new_node_id: NodeId,
+        layer: VectorLayer,
+    ) -> Option<Self> {
+        let target_node = state.nodes.get(&target_id)?;
+        if !matches!(target_node.kind, TreeNodeKind::Layer(_)) {
+            return None;
+        }
+        let target_parent = target_node.parent;
+        let target_index = state
+            .children_of(target_parent)
+            .iter()
+            .position(|&id| id == target_id)?;
+
+        Some(Self::GroupNewLayerInFolder {
+            folder_id,
+            folder_name: folder_name.into(),
+            target_id,
+            target_parent,
+            target_index,
+            new_node_id,
+            layer,
+        })
+    }
+
     /// Cria comando `MoveNode` ajustando `raw_insert_index` quando o nó permanece no mesmo pai.
     /// Retorna `None` se o movimento for inválido, formar ciclo ou não alterar a posição.
     #[must_use]
@@ -447,6 +489,23 @@ impl WorkspaceCommand {
                 *target_parent,
                 *dragged_id,
                 *dragged_parent,
+            ),
+            Self::GroupNewLayerInFolder {
+                folder_id,
+                folder_name,
+                target_id,
+                target_parent,
+                new_node_id,
+                layer,
+                ..
+            } => group_new_layer_in_folder_apply(
+                state,
+                *folder_id,
+                folder_name,
+                *target_id,
+                *target_parent,
+                *new_node_id,
+                layer,
             ),
             Self::DeleteNode { snapshot } => {
                 remove_child(state, snapshot.parent, snapshot.root_id);
@@ -602,6 +661,25 @@ impl WorkspaceCommand {
                     *dragged_id,
                     *dragged_parent,
                     *dragged_index,
+                );
+            }
+            Self::GroupNewLayerInFolder {
+                folder_id,
+                target_id,
+                target_parent,
+                target_index,
+                new_node_id,
+                layer,
+                ..
+            } => {
+                group_new_layer_in_folder_revert(
+                    state,
+                    *folder_id,
+                    *target_id,
+                    *target_parent,
+                    *target_index,
+                    *new_node_id,
+                    layer.id,
                 );
             }
             Self::DeleteNode { snapshot } => {
@@ -910,6 +988,85 @@ fn group_nodes_in_folder_revert(
     }
 }
 
+fn group_new_layer_in_folder_apply(
+    state: &mut WorkspaceState,
+    folder_id: NodeId,
+    folder_name: &str,
+    target_id: NodeId,
+    target_parent: Option<NodeId>,
+    new_node_id: NodeId,
+    layer: &VectorLayer,
+) -> bool {
+    let Some(target_node) = state.nodes.get(&target_id) else {
+        return false;
+    };
+    if !matches!(target_node.kind, TreeNodeKind::Layer(_))
+        || target_node.parent != target_parent
+        || !state.children_of(target_parent).contains(&target_id)
+    {
+        return false;
+    }
+
+    let Some(pos) = state
+        .children_of(target_parent)
+        .iter()
+        .position(|&id| id == target_id)
+    else {
+        return false;
+    };
+    remove_child(state, target_parent, target_id);
+
+    let layer_id = layer.id;
+    state.layers.insert(layer_id, layer.clone());
+    state.nodes.insert(
+        new_node_id,
+        TreeNode {
+            id: new_node_id,
+            parent: Some(folder_id),
+            kind: TreeNodeKind::Layer(layer_id),
+        },
+    );
+    state.nodes.insert(
+        folder_id,
+        TreeNode {
+            id: folder_id,
+            parent: target_parent,
+            kind: TreeNodeKind::Folder(Folder {
+                id: folder_id,
+                name: folder_name.to_owned(),
+                visible: true,
+                expanded: true,
+                children: vec![target_id, new_node_id],
+            }),
+        },
+    );
+    if let Some(target_node) = state.nodes.get_mut(&target_id) {
+        target_node.parent = Some(folder_id);
+    }
+    insert_child(state, target_parent, pos, folder_id);
+    true
+}
+
+fn group_new_layer_in_folder_revert(
+    state: &mut WorkspaceState,
+    folder_id: NodeId,
+    target_id: NodeId,
+    target_parent: Option<NodeId>,
+    target_index: usize,
+    new_node_id: NodeId,
+    layer_id: LayerId,
+) {
+    remove_child(state, target_parent, folder_id);
+    state.nodes.remove(&folder_id);
+    state.nodes.remove(&new_node_id);
+    state.layers.remove(&layer_id);
+
+    if let Some(target_node) = state.nodes.get_mut(&target_id) {
+        target_node.parent = target_parent;
+    }
+    insert_child(state, target_parent, target_index, target_id);
+}
+
 fn create_folder(
     state: &mut WorkspaceState,
     node_id: NodeId,
@@ -1190,4 +1347,182 @@ fn restore_removed_attribute(
         }
     }
     layer.bump_revision();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add_layer(
+        state: &mut WorkspaceState,
+        history: &mut CommandHistory,
+        parent: Option<NodeId>,
+        index: usize,
+        name: &str,
+    ) -> NodeId {
+        let nid = NodeId::new();
+        let layer = VectorLayer::new_empty(name, LayerStyle::preset_for_index(0));
+        assert!(history.execute(
+            WorkspaceCommand::CreateLayer {
+                node_id: nid,
+                parent,
+                index,
+                layer,
+            },
+            state,
+        ));
+        nid
+    }
+
+    #[test]
+    fn group_new_layer_in_folder_na_raiz_e_undo_redo() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let a_node = add_layer(&mut state, &mut history, None, 0, "A");
+        let b_node = add_layer(&mut state, &mut history, None, 1, "B");
+        let c_node = add_layer(&mut state, &mut history, None, 2, "C");
+
+        let folder_id = NodeId::new();
+        let new_node = NodeId::new();
+        let new_layer = VectorLayer::new_empty("Polígono 1", LayerStyle::preset_for_index(3));
+        let new_layer_id = new_layer.id;
+
+        let cmd = WorkspaceCommand::group_new_layer_in_folder(
+            &state,
+            b_node,
+            folder_id,
+            "Nova pasta",
+            new_node,
+            new_layer,
+        )
+        .expect("comando valido para camada na raiz");
+        assert!(history.execute(cmd, &mut state));
+
+        assert_eq!(state.root_children, vec![a_node, folder_id, c_node]);
+        let folder_node = state.nodes.get(&folder_id).expect("pasta criada");
+        assert_eq!(folder_node.parent, None);
+        match &folder_node.kind {
+            TreeNodeKind::Folder(folder) => {
+                assert!(folder.expanded);
+                assert_eq!(folder.name, "Nova pasta");
+                assert_eq!(folder.children, vec![b_node, new_node]);
+            }
+            TreeNodeKind::Layer(_) => panic!("esperava pasta"),
+        }
+        assert_eq!(state.nodes[&b_node].parent, Some(folder_id));
+        assert_eq!(state.nodes[&new_node].parent, Some(folder_id));
+        assert!(state.layers.contains_key(&new_layer_id));
+
+        assert!(history.undo(&mut state));
+        assert_eq!(state.root_children, vec![a_node, b_node, c_node]);
+        assert_eq!(state.nodes[&b_node].parent, None);
+        assert!(!state.nodes.contains_key(&folder_id));
+        assert!(!state.nodes.contains_key(&new_node));
+        assert!(!state.layers.contains_key(&new_layer_id));
+
+        assert!(history.redo(&mut state));
+        assert_eq!(state.root_children, vec![a_node, folder_id, c_node]);
+        assert_eq!(state.children_of(Some(folder_id)), &[b_node, new_node]);
+        assert_eq!(state.nodes[&b_node].parent, Some(folder_id));
+        assert_eq!(state.nodes[&new_node].parent, Some(folder_id));
+        assert!(state.layers.contains_key(&new_layer_id));
+    }
+
+    #[test]
+    fn group_new_layer_in_folder_aninhado_em_pasta_e_undo_redo() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let p_id = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: p_id,
+                parent: None,
+                index: 0,
+                name: "Pasta Pai".to_owned(),
+            },
+            &mut state,
+        ));
+        let a_node = add_layer(&mut state, &mut history, Some(p_id), 0, "A");
+        let b_node = add_layer(&mut state, &mut history, Some(p_id), 1, "B");
+
+        let folder_id = NodeId::new();
+        let new_node = NodeId::new();
+        let new_layer = VectorLayer::new_empty("Medição Área 1", LayerStyle::preset_for_index(2));
+        let new_layer_id = new_layer.id;
+
+        let cmd = WorkspaceCommand::group_new_layer_in_folder(
+            &state,
+            a_node,
+            folder_id,
+            "Nova pasta",
+            new_node,
+            new_layer,
+        )
+        .expect("comando valido para camada aninhada");
+        assert!(history.execute(cmd, &mut state));
+
+        assert_eq!(state.children_of(Some(p_id)), &[folder_id, b_node]);
+        assert_eq!(state.nodes[&folder_id].parent, Some(p_id));
+        assert_eq!(state.children_of(Some(folder_id)), &[a_node, new_node]);
+        assert_eq!(state.nodes[&a_node].parent, Some(folder_id));
+        assert_eq!(state.nodes[&new_node].parent, Some(folder_id));
+        assert!(state.layers.contains_key(&new_layer_id));
+
+        assert!(history.undo(&mut state));
+        assert_eq!(state.children_of(Some(p_id)), &[a_node, b_node]);
+        assert_eq!(state.nodes[&a_node].parent, Some(p_id));
+        assert!(!state.nodes.contains_key(&folder_id));
+        assert!(!state.nodes.contains_key(&new_node));
+        assert!(!state.layers.contains_key(&new_layer_id));
+
+        assert!(history.redo(&mut state));
+        assert_eq!(state.children_of(Some(p_id)), &[folder_id, b_node]);
+        assert_eq!(state.nodes[&folder_id].parent, Some(p_id));
+        assert_eq!(state.children_of(Some(folder_id)), &[a_node, new_node]);
+    }
+
+    #[test]
+    fn group_new_layer_in_folder_rejeita_alvo_inexistente_ou_pasta() {
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let folder_target = NodeId::new();
+        assert!(history.execute(
+            WorkspaceCommand::CreateFolder {
+                node_id: folder_target,
+                parent: None,
+                index: 0,
+                name: "Pasta".to_owned(),
+            },
+            &mut state,
+        ));
+
+        let layer_a = VectorLayer::new_empty("L1", LayerStyle::preset_for_index(0));
+        assert!(
+            WorkspaceCommand::group_new_layer_in_folder(
+                &state,
+                NodeId::new(),
+                NodeId::new(),
+                "Nova pasta",
+                NodeId::new(),
+                layer_a,
+            )
+            .is_none()
+        );
+
+        let layer_b = VectorLayer::new_empty("L2", LayerStyle::preset_for_index(1));
+        assert!(
+            WorkspaceCommand::group_new_layer_in_folder(
+                &state,
+                folder_target,
+                NodeId::new(),
+                "Nova pasta",
+                NodeId::new(),
+                layer_b,
+            )
+            .is_none()
+        );
+    }
 }
