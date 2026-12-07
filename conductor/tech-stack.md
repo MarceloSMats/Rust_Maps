@@ -21,7 +21,7 @@
 - `rm_app`: binário desktop `rustmaps.exe` (`eframe` + `egui`), strings PT-BR centralizadas em `strings.rs`, modos `--self-test`, `--check-budget`, `--profile` e feature opcional `tracy`.
 
 ## Dependências Pinadas e Restrições Críticas
-- **UI:** `eframe 0.38`, `egui 0.38`, `egui_extras 0.38`, `egui-phosphor 0.15`, `rfd 0.17` (usar `Panel::top/bottom/left`, `show_collapsible`, `ui.close()`, `ctx.egui_wants_keyboard_input()`, `ui.make_persistent_id(...)` e `out.textures_delta.clear()` em testes headless).
+- **UI:** `eframe 0.38` (com feature `"clipboard"` / `egui-winit/clipboard` + `arboard` para área de transferência nativa do SO), `egui 0.38`, `egui_extras 0.38`, `egui-phosphor 0.15`, `rfd 0.17` (usar `Panel::top/bottom/left`, `show_collapsible`, `ui.close()`, `ctx.egui_wants_keyboard_input()`, `ui.make_persistent_id(...)` e `out.textures_delta.clear()` em testes headless).
 - **GPU & Tesselação:** `wgpu 30` (`immediate_size: 0`, `buffers: &[Some(...)]`, `multiview_mask: None`, `cache: None`, tratar `Result` de `get_mapped_range()`), `bytemuck 1.25`, `lyon_tessellation 1.0`, `rayon 1.12`.
 - **Geometria & SRC:** `geo 0.34`, `geo-types 0.7` (`Triangle::v1/v2/v3`), `geographiclib-rs 0.2`, `rstar 0.14` (`locate_in_envelope_intersecting` por valor), `proj4rs 0.3`, `crs-definitions 0.6`.
 - **I/O & Raster:** `shapefile 0.9`, `encoding_rs 0.8`, `quick-xml 0.42`, `zip 9`, `csv 1.4`, `wkt 0.15`, `tiff 0.11`, `image 0.25`.
