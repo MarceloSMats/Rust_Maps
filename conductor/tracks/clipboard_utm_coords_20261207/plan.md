@@ -16,10 +16,10 @@
 
 ## Fase 2: Clipboard Nativo do Sistema (`eframe`), Alternância Rápida na Barra de Status e Orçamento de Release
 
-- [ ] Task: Habilitar área de transferência nativa do SO em `eframe` e atualizar `tech-stack.md`
-  - [ ] Documentar a habilitação da feature `"clipboard"` (`egui-winit/clipboard` + `arboard`) em `eframe 0.38` no arquivo `conductor/tech-stack.md`.
-  - [ ] Adicionar `"clipboard"` às features de `eframe` no `Cargo.toml` da raiz do workspace e verificar offline com `cargo tree -p rm_app -e features -i egui-winit` que `egui-winit feature "clipboard"` e `arboard` estão ativos sem alterar `Cargo.lock` nem introduzir dependências não licenciadas.
-  - [ ] Executar `cargo check --workspace --all-targets` e `cargo test -p rm_app`.
+- [x] Task: Habilitar área de transferência nativa do SO em `eframe` e atualizar `tech-stack.md` (5a894b9)
+  - [x] Documentar a habilitação da feature `"clipboard"` (`egui-winit/clipboard` + `arboard`) em `eframe 0.38` no arquivo `conductor/tech-stack.md`.
+  - [x] Adicionar `"clipboard"` às features de `eframe` no `Cargo.toml` da raiz do workspace e verificar offline com `cargo tree -p rm_app -e features -i egui-winit` que `egui-winit feature "clipboard"` e `arboard` estão ativos sem alterar `Cargo.lock` nem introduzir dependências não licenciadas.
+  - [x] Executar `cargo check --workspace --all-targets` e `cargo test -p rm_app`.
 
 - [ ] Task: Adicionar alternância rápida `GD → GMS → UTM` na barra de status e testes headless (`rm_app`)
   - [ ] Escrever testes headless com `egui::Context` (Red) em `crates/rm_app/src/app.rs` validando: exibição da coordenada em UTM na barra de status, clique na coordenada da barra de status ciclando `DecimalDegrees → Dms → Utm → DecimalDegrees`, exibição/cópia em UTM no popup de clique direito e presença das 3 opções em Preferências (`CoordFormat::ALL`).
