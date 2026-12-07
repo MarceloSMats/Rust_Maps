@@ -7,5 +7,5 @@
 
 ---
 
-- [ ] **Track: Aderência na régua geodésica, toggle por legenda na simbologia e barra de progresso na importação**
+- [~] **Track: Aderência na régua geodésica, toggle por legenda na simbologia e barra de progresso na importação**
   *Link: [./tracks/ruler_snap_symbology_progress_20261207/index.md](./tracks/ruler_snap_symbology_progress_20261207/index.md)*

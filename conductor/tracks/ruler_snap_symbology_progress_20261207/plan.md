@@ -2,21 +2,21 @@
 
 ## Fase 1: Fundações de Domínio, Renderização, Persistência, Exportação e Progresso de I/O (`rm_core`, `rm_render`, `rm_store`, `rm_export`, `rm_io`)
 
-- [ ] Task: Adicionar visibilidade por categoria/faixa em `rm_core` e persistência retrocompatível em `rm_store`
+- [~] Task: Adicionar visibilidade por categoria/faixa em `rm_core` e persistência retrocompatível em `rm_store`
   - [ ] Escrever testes unitários em `rm_core` cobrindo `CategoryRule.visible` e `GraduatedClass.visible` (padrão `true`, desserialização legada sem o campo), `Symbology::is_feature_visible` / `VectorLayer::is_feature_visible`, e exclusão de feições de classes ocultas no picking (`picking.rs`).
   - [ ] Escrever testes em `rm_store` garantindo persistência de `visible` no `.gpkg` e compatibilidade na leitura de `.gpkg` legados sem o campo `visible`.
   - [ ] Implementar `#[serde(default = "default_true")] pub visible: bool` em `CategoryRule` e `GraduatedClass`, `is_feature_visible` em `Symbology` / `VectorLayer`, filtro no picking e validar `cargo test -p rm_core -p rm_store`.
 
-- [ ] Task: Propagar visibilidade por categoria/faixa na renderização (`rm_render`) e na exportação cartográfica (`rm_export`)
+- [~] Task: Propagar visibilidade por categoria/faixa na renderização (`rm_render`) e na exportação cartográfica (`rm_export`)
   - [ ] Escrever testes unitários em `rm_render` verificando que feições de categorias/faixas ocultas não geram vértices/instâncias de renderização.
   - [ ] Escrever testes em `rm_export` verificando que feições ocultas pela simbologia não são desenhadas no mapa exportado e que `build_legend_entries` omite categorias/faixas desligadas.
   - [ ] Atualizar `rm_render/src/vector_renderer.rs` e `rm_export/src/layout.rs` para consultar `layer.is_feature_visible(feat)` e filtrar legendas ocultas; validar `cargo test -p rm_render -p rm_export`.
 
-- [ ] Task: Adicionar consulta espacial de vértices de polígonos visíveis via R-Tree em `rm_core`
+- [~] Task: Adicionar consulta espacial de vértices de polígonos visíveis via R-Tree em `rm_core`
   - [ ] Escrever testes unitários em `rm_core` verificando retorno de vértices (anéis externos e furos de `Polygon`/`MultiPolygon`) dentro de um envelope geográfico, ignorando camadas ocultas, classes ocultas pela simbologia e geometrias de ponto/linha.
   - [ ] Implementar consulta espacial em `rm_core` utilizando o índice R-Tree existente (`locate_in_envelope_intersecting`) sem varredura linear do workspace; validar `cargo test -p rm_core`.
 
-- [ ] Task: Adicionar reporte de progresso lock-free nos importadores vetoriais em `rm_io`
+- [~] Task: Adicionar reporte de progresso lock-free nos importadores vetoriais em `rm_io`
   - [ ] Escrever testes de integração em `rm_io` verificando progressão monotônica de `0.0` até `1.0` ao importar Shapefile, Shapefile ZIP, GeoPackage, CSV e KML/KMZ.
   - [ ] Criar `ImportProgress` (handle leve baseado em `Arc<AtomicU32>` com fração normalizada `0.0..=1.0` e throttling sem alocações por feição) e variantes/opções compatíveis em `shp.rs`, `gpkg.rs`, `csv_io.rs` e `kml.rs`.
   - [ ] Validar `cargo test -p rm_io` garantindo 100% de compatibilidade com a API atual e sem regressão de desempenho.
