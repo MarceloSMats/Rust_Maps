@@ -347,4 +347,104 @@ mod tests {
         let img = compose_cartographic_image(&map_rgba, &cam, &opts);
         assert_eq!((img.width(), img.height()), (800, 560));
     }
+
+    #[test]
+    fn build_legend_entries_e_render_cpu_omitem_classes_ocultas() {
+        use geo_types::{LineString, Polygon, coord};
+        use rm_core::{CategoryRule, GraduatedClass};
+
+        let mut ws = WorkspaceState::default();
+
+        // Camada categorizada com 1 regra visível e 1 oculta
+        let mut cat_layer = VectorLayer::new_empty("Culturas", LayerStyle::preset_for_index(1));
+        let mut poly_hid = Feature::new(
+            "SojaHid",
+            Geometry::Polygon(Polygon::new(
+                LineString::from(vec![
+                    coord! { x: -47.95, y: -15.85 },
+                    coord! { x: -47.85, y: -15.85 },
+                    coord! { x: -47.85, y: -15.75 },
+                    coord! { x: -47.95, y: -15.75 },
+                    coord! { x: -47.95, y: -15.85 },
+                ]),
+                vec![],
+            )),
+        );
+        poly_hid
+            .attributes
+            .insert("cultura".to_owned(), AttrValue::Text("Soja".to_owned()));
+        cat_layer.features.push(poly_hid);
+        cat_layer.symbology = Symbology::Categorized {
+            field: "cultura".to_owned(),
+            categories: vec![
+                CategoryRule {
+                    value: "Milho".to_owned(),
+                    label: "Milho".to_owned(),
+                    style: cat_layer.style,
+                    visible: true,
+                },
+                CategoryRule {
+                    value: "Soja".to_owned(),
+                    label: "Soja".to_owned(),
+                    style: cat_layer.style,
+                    visible: false,
+                },
+            ],
+            default_style: cat_layer.style,
+        };
+        add_layer_to_ws(&mut ws, cat_layer);
+
+        // Camada graduada com 1 faixa visível e 1 oculta
+        let mut grad_layer = VectorLayer::new_empty("Áreas", LayerStyle::preset_for_index(2));
+        let mut pt_hid = Feature::new("AreaHid", Geometry::Point(Point::new(-47.90, -15.80)));
+        pt_hid
+            .attributes
+            .insert("area".to_owned(), AttrValue::Float(10.0));
+        grad_layer.features.push(pt_hid);
+        grad_layer.symbology = Symbology::Graduated {
+            field: "area".to_owned(),
+            method: ClassificationMethod::EqualInterval,
+            ramp: ColorRamp::Viridis,
+            classes: vec![
+                GraduatedClass {
+                    min: 0.0,
+                    max: 50.0,
+                    label: "0 – 50".to_owned(),
+                    style: grad_layer.style,
+                    visible: false,
+                },
+                GraduatedClass {
+                    min: 50.0,
+                    max: 100.0,
+                    label: "50 – 100".to_owned(),
+                    style: grad_layer.style,
+                    visible: true,
+                },
+            ],
+            default_style: grad_layer.style,
+        };
+        add_layer_to_ws(&mut ws, grad_layer);
+
+        let entries = build_legend_entries(&ws);
+        // Culturas (header) + Milho = 2; Áreas (header) + 50 – 100 = 2 => total 4
+        assert!(!entries.iter().any(|e| e.label == "Soja"));
+        assert!(!entries.iter().any(|e| e.label == "0 – 50"));
+        assert!(entries.iter().any(|e| e.label == "Milho"));
+        assert!(entries.iter().any(|e| e.label == "50 – 100"));
+
+        let mut cam = Camera2D::default();
+        cam.center = LonLat::new(-47.90, -15.80);
+        cam.zoom = 12.0;
+        cam.set_viewport_size(128.0, 128.0);
+        let bg = [240, 240, 240, 255];
+
+        let img_hidden = render_cpu_fallback_map(128, 128, &cam, &ws, bg);
+        let empty_ws = WorkspaceState::default();
+        let img_empty = render_cpu_fallback_map(128, 128, &cam, &empty_ws, bg);
+        assert_eq!(
+            img_hidden.as_raw(),
+            img_empty.as_raw(),
+            "feições de classes ocultas não devem ser desenhadas no mapa CPU"
+        );
+    }
 }

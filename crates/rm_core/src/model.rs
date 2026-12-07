@@ -231,6 +231,12 @@ impl VectorLayer {
             .unwrap_or_else(|| self.symbology.resolve_style(feat, self.style))
     }
 
+    /// Indica se `feat` deve ser exibida conforme a simbologia ativa da camada.
+    #[must_use]
+    pub fn is_feature_visible(&self, feat: &Feature) -> bool {
+        self.symbology.is_feature_visible(feat)
+    }
+
     /// Lista ordenada de chaves de atributos presentes nas feições desta camada.
     #[must_use]
     pub fn attribute_keys(&self) -> Vec<String> {

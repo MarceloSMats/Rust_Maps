@@ -310,7 +310,7 @@ pub fn build_legend_entries(workspace: &WorkspaceState) -> Vec<LegendEntry> {
                     kind,
                     is_group_header: true,
                 });
-                for cat in categories {
+                for cat in categories.iter().filter(|c| c.visible) {
                     entries.push(LegendEntry {
                         label: cat.label.clone(),
                         fill: cat.style.fill_color,
@@ -330,7 +330,7 @@ pub fn build_legend_entries(workspace: &WorkspaceState) -> Vec<LegendEntry> {
                     kind,
                     is_group_header: true,
                 });
-                for cls in classes {
+                for cls in classes.iter().filter(|c| c.visible) {
                     entries.push(LegendEntry {
                         label: cls.label.clone(),
                         fill: cls.style.fill_color,
@@ -370,6 +370,9 @@ pub fn render_cpu_fallback_map(
         };
         let alpha_mul = opacity.clamp(0.0, 1.0);
         for feat in &layer.features {
+            if !layer.is_feature_visible(feat) {
+                continue;
+            }
             let style = layer.resolve_feature_style(feat);
             let fill = scale_alpha(style.fill_color.0, alpha_mul);
             let stroke = scale_alpha(style.stroke_color.0, alpha_mul);

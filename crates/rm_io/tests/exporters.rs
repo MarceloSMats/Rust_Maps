@@ -70,6 +70,7 @@ fn build_kml_test_workspace() -> WorkspaceState {
             value: "Soja".to_owned(),
             label: "Soja".to_owned(),
             style: custom_style,
+            visible: true,
         }],
         default_style: layer_a.style,
     };

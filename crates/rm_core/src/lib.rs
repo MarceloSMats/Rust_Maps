@@ -14,7 +14,7 @@ pub use model::{
     AttrValue, Feature, FeatureLabelOverride, Folder, GeometryKind, GroundOverlay, LayerSource,
     TreeNode, TreeNodeKind, VectorLayer, WorkspaceState,
 };
-pub use picking::{PickHit, SpatialIndexCache, pick_feature};
+pub use picking::{PickHit, SpatialIndexCache, pick_feature, snap_polygon_vertex};
 pub use search::{LocalSearchHit, search_workspace};
 pub use style::{ColorRgba, LayerStyle};
 pub use symbology::{

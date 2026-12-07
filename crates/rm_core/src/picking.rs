@@ -149,6 +149,9 @@ pub fn pick_feature(
             let Some(feat) = layer.features.get(candidate.feature_idx) else {
                 continue;
             };
+            if !layer.is_feature_visible(feat) {
+                continue;
+            }
             if let Some(dist_px) = distance_to_geometry_px(
                 &feat.geometry,
                 click_pt,
@@ -174,6 +177,170 @@ pub fn pick_feature(
     }
 
     None
+}
+
+/// Busca o vértice de polígono visível mais próximo de `cursor` dentro de `tolerance_px` em tela.
+///
+/// Considera apenas anéis externos e furos de `Polygon` e `MultiPolygon` em camadas visíveis
+/// cujas feições não estejam ocultas pela simbologia. A distância é medida em pixels Web
+/// Mercator (invariante à rotação da câmera e com tratamento do antimeridiano).
+#[must_use]
+pub fn snap_polygon_vertex(
+    state: &WorkspaceState,
+    cache: &mut SpatialIndexCache,
+    cursor: LonLat,
+    zoom: f64,
+    tolerance_px: f64,
+) -> Option<LonLat> {
+    if !cursor.lon.is_finite()
+        || !cursor.lat.is_finite()
+        || !zoom.is_finite()
+        || !tolerance_px.is_finite()
+        || tolerance_px < 0.0
+    {
+        return None;
+    }
+
+    let _span = tracing::debug_span!("snap_polygon_vertex").entered();
+    cache.retain_existing(state);
+
+    let world_px = mercator::world_size_px(zoom, 256.0);
+    if !world_px.is_finite() || world_px <= 0.0 {
+        return None;
+    }
+
+    let cursor_lon = mercator::wrap_lon(cursor.lon);
+    let (cursor_u, cursor_v) = mercator::lonlat_to_unit(LonLat::new(cursor_lon, cursor.lat));
+
+    let deg_per_px = 360.0 / world_px;
+    let margin_px = tolerance_px + 2.0;
+    let tol_lon = deg_per_px * margin_px;
+    let tol_v = margin_px / world_px;
+
+    let max_lat = if cursor_v - tol_v <= 0.0 {
+        90.0
+    } else {
+        mercator::unit_to_lonlat(0.5, cursor_v - tol_v).lat
+    };
+    let min_lat = if cursor_v + tol_v >= 1.0 {
+        -90.0
+    } else {
+        mercator::unit_to_lonlat(0.5, cursor_v + tol_v).lat
+    };
+
+    let min_lon = cursor_lon - tol_lon;
+    let max_lon = cursor_lon + tol_lon;
+
+    let mut envelopes = [None, None, None];
+    envelopes[0] = Some(AABB::from_corners([min_lon, min_lat], [max_lon, max_lat]));
+    if min_lon < -180.0 {
+        envelopes[1] = Some(AABB::from_corners(
+            [min_lon + 360.0, min_lat],
+            [max_lon + 360.0, max_lat],
+        ));
+    }
+    if max_lon > 180.0 {
+        envelopes[2] = Some(AABB::from_corners(
+            [min_lon - 360.0, min_lat],
+            [max_lon - 360.0, max_lat],
+        ));
+    }
+
+    let mut best_dist_px = tolerance_px;
+    let mut best_vertex: Option<LonLat> = None;
+
+    let visible = state.ordered_visible_layers();
+    for (layer_id, _) in visible.into_iter().rev() {
+        let Some(layer) = state.layers.get(&layer_id) else {
+            continue;
+        };
+        let Some(tree) = cache.get_or_build(layer_id, state) else {
+            continue;
+        };
+
+        for env in envelopes.into_iter().flatten() {
+            for candidate in tree.locate_in_envelope_intersecting(env) {
+                let Some(feat) = layer.features.get(candidate.feature_idx) else {
+                    continue;
+                };
+                if !layer.is_feature_visible(feat) {
+                    continue;
+                }
+                check_polygon_vertices(
+                    &feat.geometry,
+                    (cursor_u, cursor_v),
+                    world_px,
+                    &mut best_dist_px,
+                    &mut best_vertex,
+                );
+            }
+        }
+    }
+
+    best_vertex
+}
+
+fn check_polygon_vertices(
+    geom: &Geometry<f64>,
+    cursor_unit: (f64, f64),
+    world_px: f64,
+    best_dist_px: &mut f64,
+    best_vertex: &mut Option<LonLat>,
+) {
+    match geom {
+        Geometry::Polygon(poly) => {
+            check_ring_vertices(
+                poly.exterior(),
+                cursor_unit,
+                world_px,
+                best_dist_px,
+                best_vertex,
+            );
+            for hole in poly.interiors() {
+                check_ring_vertices(hole, cursor_unit, world_px, best_dist_px, best_vertex);
+            }
+        }
+        Geometry::MultiPolygon(mp) => {
+            for poly in &mp.0 {
+                check_ring_vertices(
+                    poly.exterior(),
+                    cursor_unit,
+                    world_px,
+                    best_dist_px,
+                    best_vertex,
+                );
+                for hole in poly.interiors() {
+                    check_ring_vertices(hole, cursor_unit, world_px, best_dist_px, best_vertex);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_ring_vertices(
+    ring: &LineString<f64>,
+    cursor_unit: (f64, f64),
+    world_px: f64,
+    best_dist_px: &mut f64,
+    best_vertex: &mut Option<LonLat>,
+) {
+    for &coord in &ring.0 {
+        let ll = LonLat::new(coord.x, coord.y);
+        let (u, v) = mercator::lonlat_to_unit(ll);
+        let du = (u - cursor_unit.0 + 0.5).rem_euclid(1.0) - 0.5;
+        let dv = v - cursor_unit.1;
+        let dist_px = (du * world_px).hypot(dv * world_px);
+        let is_better = if best_vertex.is_none() {
+            dist_px <= *best_dist_px
+        } else {
+            dist_px < *best_dist_px
+        };
+        if is_better {
+            *best_dist_px = dist_px;
+            *best_vertex = Some(ll);
+        }
+    }
 }
 
 fn distance_to_geometry_px(
@@ -286,4 +453,315 @@ fn segment_dist_px(a: Coord<f64>, b: Coord<f64>, click_unit: (f64, f64), world_p
     let proj_x = ax + t * abx;
     let proj_y = ay + t * aby;
     (px - proj_x).hypot(py - proj_y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::NodeId;
+    use crate::model::{AttrValue, Feature, Folder, TreeNode, TreeNodeKind, VectorLayer};
+    use crate::style::LayerStyle;
+    use crate::symbology::{
+        CategoryRule, ClassificationMethod, ColorRamp, GraduatedClass, Symbology,
+    };
+    use geo_types::{LineString, MultiPolygon, Point, Polygon, coord};
+
+    fn add_layer(state: &mut WorkspaceState, layer: VectorLayer, visible_folder: Option<bool>) {
+        let lid = layer.id;
+        let layer_nid = NodeId::new();
+        state.layers.insert(lid, layer);
+        if let Some(folder_vis) = visible_folder {
+            let folder_nid = NodeId::new();
+            state.nodes.insert(
+                folder_nid,
+                TreeNode {
+                    id: folder_nid,
+                    parent: None,
+                    kind: TreeNodeKind::Folder(Folder {
+                        id: folder_nid,
+                        name: "Pasta".to_owned(),
+                        visible: folder_vis,
+                        expanded: true,
+                        children: vec![layer_nid],
+                    }),
+                },
+            );
+            state.nodes.insert(
+                layer_nid,
+                TreeNode {
+                    id: layer_nid,
+                    parent: Some(folder_nid),
+                    kind: TreeNodeKind::Layer(lid),
+                },
+            );
+            state.root_children.push(folder_nid);
+        } else {
+            state.nodes.insert(
+                layer_nid,
+                TreeNode {
+                    id: layer_nid,
+                    parent: None,
+                    kind: TreeNodeKind::Layer(lid),
+                },
+            );
+            state.root_children.push(layer_nid);
+        }
+    }
+
+    #[test]
+    fn picking_ignora_feicoes_de_classes_ocultas_e_atinge_camada_inferior() {
+        let mut state = WorkspaceState::default();
+        let mut cache = SpatialIndexCache::default();
+
+        // Camada inferior visível
+        let mut bottom = VectorLayer::new_empty("Inferior", LayerStyle::preset_for_index(0));
+        let mut f_bottom = Feature::new(
+            "Visivel",
+            Geometry::Polygon(Polygon::new(
+                LineString::from(vec![
+                    coord! { x: -47.92, y: -15.82 },
+                    coord! { x: -47.90, y: -15.82 },
+                    coord! { x: -47.90, y: -15.80 },
+                    coord! { x: -47.92, y: -15.80 },
+                    coord! { x: -47.92, y: -15.82 },
+                ]),
+                vec![],
+            )),
+        );
+        f_bottom
+            .attributes
+            .insert("valor".to_owned(), AttrValue::Float(50.0));
+        let bottom_feat_id = f_bottom.id;
+        bottom.features.push(f_bottom);
+        bottom.symbology = Symbology::Graduated {
+            field: "valor".to_owned(),
+            method: ClassificationMethod::EqualInterval,
+            ramp: ColorRamp::Viridis,
+            classes: vec![GraduatedClass {
+                min: 0.0,
+                max: 100.0,
+                label: "0 – 100".to_owned(),
+                style: bottom.style,
+                visible: true,
+            }],
+            default_style: bottom.style,
+        };
+        let bottom_layer_id = bottom.id;
+
+        // Camada superior (no topo da árvore = índice 0) com categoria oculta
+        let mut top = VectorLayer::new_empty("Superior", LayerStyle::preset_for_index(1));
+        let mut f_top = Feature::new(
+            "Oculta",
+            Geometry::Polygon(Polygon::new(
+                LineString::from(vec![
+                    coord! { x: -47.92, y: -15.82 },
+                    coord! { x: -47.90, y: -15.82 },
+                    coord! { x: -47.90, y: -15.80 },
+                    coord! { x: -47.92, y: -15.80 },
+                    coord! { x: -47.92, y: -15.82 },
+                ]),
+                vec![],
+            )),
+        );
+        f_top
+            .attributes
+            .insert("tipo".to_owned(), AttrValue::Text("A".to_owned()));
+        top.features.push(f_top);
+        top.symbology = Symbology::Categorized {
+            field: "tipo".to_owned(),
+            categories: vec![CategoryRule {
+                value: "A".to_owned(),
+                label: "A".to_owned(),
+                style: top.style,
+                visible: false,
+            }],
+            default_style: top.style,
+        };
+
+        add_layer(&mut state, top, None);
+        add_layer(&mut state, bottom, None);
+
+        // Deve ignorar a camada superior oculta por simbologia e acertar a inferior.
+        let hit = pick_feature(&state, &mut cache, LonLat::new(-47.91, -15.81), 13.0)
+            .expect("deve atingir camada inferior");
+        assert_eq!(hit.layer_id, bottom_layer_id);
+        assert_eq!(hit.feature_id, bottom_feat_id);
+
+        // Se a classe da camada inferior também ficar oculta, não encontra nada.
+        if let Some(layer_bot) = state.layers.get_mut(&bottom_layer_id)
+            && let Symbology::Graduated { classes, .. } = &mut layer_bot.symbology
+        {
+            classes[0].visible = false;
+        }
+        assert!(pick_feature(&state, &mut cache, LonLat::new(-47.91, -15.81), 13.0).is_none());
+    }
+
+    fn offset_px(ll: LonLat, zoom: f64, east_px: f64, south_px: f64) -> LonLat {
+        let world_px = mercator::world_size_px(zoom, 256.0);
+        let (u, v) = mercator::lonlat_to_unit(ll);
+        mercator::unit_to_lonlat(u + east_px / world_px, v + south_px / world_px)
+    }
+
+    fn square_poly(x0: f64, y0: f64, size: f64) -> Geometry<f64> {
+        Geometry::Polygon(Polygon::new(
+            LineString::from(vec![
+                coord! { x: x0, y: y0 },
+                coord! { x: x0 + size, y: y0 },
+                coord! { x: x0 + size, y: y0 - size },
+                coord! { x: x0, y: y0 - size },
+                coord! { x: x0, y: y0 },
+            ]),
+            vec![],
+        ))
+    }
+
+    #[test]
+    fn snap_polygon_vertex_aneis_furos_multipolygon_e_tolerancia() {
+        let mut state = WorkspaceState::default();
+        let mut cache = SpatialIndexCache::default();
+        let zoom = 14.0;
+
+        let mut layer = VectorLayer::new_empty("Polígonos", LayerStyle::preset_for_index(0));
+        let ext_v = coord! { x: -47.900, y: -15.800 };
+        let hole_v = coord! { x: -47.896, y: -15.804 };
+        layer.features.push(Feature::new(
+            "ComFuro",
+            Geometry::Polygon(Polygon::new(
+                LineString::from(vec![
+                    ext_v,
+                    coord! { x: -47.890, y: -15.800 },
+                    coord! { x: -47.890, y: -15.810 },
+                    coord! { x: -47.900, y: -15.810 },
+                    ext_v,
+                ]),
+                vec![LineString::from(vec![
+                    hole_v,
+                    coord! { x: -47.894, y: -15.804 },
+                    coord! { x: -47.894, y: -15.806 },
+                    coord! { x: -47.896, y: -15.806 },
+                    hole_v,
+                ])],
+            )),
+        ));
+
+        let mp_v = coord! { x: -47.880, y: -15.800 };
+        layer.features.push(Feature::new(
+            "Multi",
+            Geometry::MultiPolygon(MultiPolygon::new(vec![Polygon::new(
+                LineString::from(vec![
+                    mp_v,
+                    coord! { x: -47.875, y: -15.800 },
+                    coord! { x: -47.875, y: -15.805 },
+                    coord! { x: -47.880, y: -15.805 },
+                    mp_v,
+                ]),
+                vec![],
+            )])),
+        ));
+        add_layer(&mut state, layer, None);
+
+        // Raio radial <= 14 px (9^2 + 10^2 = 181 -> 13.45 px) vs fora (10^2 + 10^2 = 200 -> 14.14 px)
+        let cursor_ext = offset_px(LonLat::new(ext_v.x, ext_v.y), zoom, 9.0, 10.0);
+        assert_eq!(
+            snap_polygon_vertex(&state, &mut cache, cursor_ext, zoom, 14.0),
+            Some(LonLat::new(ext_v.x, ext_v.y))
+        );
+
+        let cursor_diag_out = offset_px(LonLat::new(ext_v.x, ext_v.y), zoom, 10.0, 10.0);
+        assert_eq!(
+            snap_polygon_vertex(&state, &mut cache, cursor_diag_out, zoom, 14.0),
+            None
+        );
+
+        let cursor_hole = offset_px(LonLat::new(hole_v.x, hole_v.y), zoom, -4.0, 4.0);
+        assert_eq!(
+            snap_polygon_vertex(&state, &mut cache, cursor_hole, zoom, 14.0),
+            Some(LonLat::new(hole_v.x, hole_v.y))
+        );
+
+        let cursor_mp = offset_px(LonLat::new(mp_v.x, mp_v.y), zoom, 3.0, -3.0);
+        assert_eq!(
+            snap_polygon_vertex(&state, &mut cache, cursor_mp, zoom, 14.0),
+            Some(LonLat::new(mp_v.x, mp_v.y))
+        );
+    }
+
+    #[test]
+    fn snap_polygon_vertex_ignora_ocultos_nao_poligonos_e_trata_antimeridiano() {
+        let mut state = WorkspaceState::default();
+        let mut cache = SpatialIndexCache::default();
+        let zoom = 14.0;
+
+        let mut layer = VectorLayer::new_empty("Principal", LayerStyle::preset_for_index(0));
+        let mut hidden_cat_poly = Feature::new("CatOculta", square_poly(-47.860, -15.800, 0.005));
+        hidden_cat_poly
+            .attributes
+            .insert("cat".to_owned(), AttrValue::Text("Oculta".to_owned()));
+
+        let mut pt_feat = Feature::new(
+            "PontoIgnorado",
+            Geometry::Point(Point::new(-47.840, -15.800)),
+        );
+        pt_feat
+            .attributes
+            .insert("cat".to_owned(), AttrValue::Text("Visivel".to_owned()));
+
+        let mut line_feat = Feature::new(
+            "LinhaIgnorada",
+            Geometry::LineString(LineString::from(vec![
+                coord! { x: -47.830, y: -15.800 },
+                coord! { x: -47.825, y: -15.800 },
+            ])),
+        );
+        line_feat
+            .attributes
+            .insert("cat".to_owned(), AttrValue::Text("Visivel".to_owned()));
+
+        layer.features = vec![hidden_cat_poly, pt_feat, line_feat];
+        layer.symbology = Symbology::Categorized {
+            field: "cat".to_owned(),
+            categories: vec![CategoryRule {
+                value: "Oculta".to_owned(),
+                label: "Oculta".to_owned(),
+                style: layer.style,
+                visible: false,
+            }],
+            default_style: layer.style,
+        };
+        add_layer(&mut state, layer, None);
+
+        let mut hidden_layer =
+            VectorLayer::new_empty("CamadaOculta", LayerStyle::preset_for_index(1));
+        hidden_layer.visible = false;
+        hidden_layer
+            .features
+            .push(Feature::new("P", square_poly(-47.820, -15.800, 0.005)));
+        add_layer(&mut state, hidden_layer, None);
+
+        let mut hidden_folder_layer =
+            VectorLayer::new_empty("EmPastaOculta", LayerStyle::preset_for_index(2));
+        hidden_folder_layer
+            .features
+            .push(Feature::new("P", square_poly(-47.810, -15.800, 0.005)));
+        add_layer(&mut state, hidden_folder_layer, Some(false));
+
+        let mut anti_layer =
+            VectorLayer::new_empty("Antimeridiano", LayerStyle::preset_for_index(3));
+        anti_layer
+            .features
+            .push(Feature::new("Anti", square_poly(-179.9999, 0.0, 0.005)));
+        add_layer(&mut state, anti_layer, None);
+
+        for lon in [-47.860, -47.840, -47.830, -47.820, -47.810] {
+            assert_eq!(
+                snap_polygon_vertex(&state, &mut cache, LonLat::new(lon, -15.800), zoom, 14.0),
+                None
+            );
+        }
+
+        assert_eq!(
+            snap_polygon_vertex(&state, &mut cache, LonLat::new(179.9999, 0.0), zoom, 14.0),
+            Some(LonLat::new(-179.9999, 0.0))
+        );
+    }
 }

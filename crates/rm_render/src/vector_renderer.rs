@@ -269,7 +269,7 @@ impl VectorRenderer {
                             first_layer = Some(layer);
                         }
                         for feat in &layer.features {
-                            if fids.contains(&feat.id) {
+                            if fids.contains(&feat.id) && layer.is_feature_visible(feat) {
                                 features_to_highlight.push(feat.clone());
                             }
                         }
@@ -514,6 +514,9 @@ fn collect_mesh_chunk(
     let mut ring_buf: Vec<[f32; 2]> = Vec::with_capacity(64);
 
     for feat in features {
+        if !highlight && !layer.is_feature_visible(feat) {
+            continue;
+        }
         let mut style = layer.resolve_feature_style(feat);
         if highlight {
             style.stroke_width_px = (style.stroke_width_px + 2.0).max(4.0);
@@ -571,7 +574,7 @@ fn collect_mesh_data(
         parallel = features.len() >= PARALLEL_TESS_THRESHOLD
     )
     .entered();
-    let anchor = compute_anchor_unit(features);
+    let anchor = compute_anchor_unit(layer, features, highlight);
 
     if features.len() < PARALLEL_TESS_THRESHOLD {
         let chunk = collect_mesh_chunk(layer, features, anchor, highlight);
@@ -934,8 +937,11 @@ fn coord_to_rel_unit(c: Coord<f64>, anchor: (f64, f64)) -> [f32; 2] {
     [(u - anchor.0) as f32, (v - anchor.1) as f32]
 }
 
-fn compute_anchor_unit(features: &[Feature]) -> (f64, f64) {
+fn compute_anchor_unit(layer: &VectorLayer, features: &[Feature], highlight: bool) -> (f64, f64) {
     for feat in features {
+        if !highlight && !layer.is_feature_visible(feat) {
+            continue;
+        }
         if let Some(c) = first_coord(&feat.geometry) {
             return mercator::lonlat_to_unit(LonLat::new(c.x, c.y));
         }
@@ -1322,5 +1328,92 @@ mod tests {
         assert_eq!(stats.poly_vertices, 4 * 1200);
         assert_eq!(stats.poly_indices, 6 * 1200);
         assert_eq!(stats.line_instances, 4 * 1200);
+    }
+
+    #[test]
+    fn classes_ocultas_nao_geram_vertices_nem_instancias() {
+        use geo_types::{Point, coord};
+        use rm_core::{
+            AttrValue, CategoryRule, ClassificationMethod, ColorRamp, GraduatedClass, LayerStyle,
+            Symbology,
+        };
+
+        let mut layer = VectorLayer::new_empty("Ocultas", LayerStyle::preset_for_index(0));
+        let mut pt_vis = Feature::new("Vis", Geometry::Point(Point::new(-47.90, -15.80)));
+        pt_vis
+            .attributes
+            .insert("cat".to_owned(), AttrValue::Text("A".to_owned()));
+        pt_vis
+            .attributes
+            .insert("val".to_owned(), AttrValue::Float(10.0));
+
+        let mut poly_hid = Feature::new(
+            "Hid",
+            Geometry::Polygon(Polygon::new(
+                LineString::from(vec![
+                    coord! { x: -47.91, y: -15.81 },
+                    coord! { x: -47.90, y: -15.81 },
+                    coord! { x: -47.90, y: -15.82 },
+                    coord! { x: -47.91, y: -15.82 },
+                    coord! { x: -47.91, y: -15.81 },
+                ]),
+                vec![],
+            )),
+        );
+        poly_hid
+            .attributes
+            .insert("cat".to_owned(), AttrValue::Text("B".to_owned()));
+        poly_hid
+            .attributes
+            .insert("val".to_owned(), AttrValue::Float(50.0));
+
+        layer.features = vec![pt_vis, poly_hid];
+
+        // Categorized: B oculta -> 0 vértices/linhas de polígono, 1 ponto visível
+        layer.symbology = Symbology::Categorized {
+            field: "cat".to_owned(),
+            categories: vec![
+                CategoryRule {
+                    value: "A".to_owned(),
+                    label: "A".to_owned(),
+                    style: layer.style,
+                    visible: true,
+                },
+                CategoryRule {
+                    value: "B".to_owned(),
+                    label: "B".to_owned(),
+                    style: layer.style,
+                    visible: false,
+                },
+            ],
+            default_style: layer.style,
+        };
+        let stats_cat = tessellate_layer_cpu(&layer);
+        assert_eq!(stats_cat.poly_vertices, 0);
+        assert_eq!(stats_cat.poly_indices, 0);
+        assert_eq!(stats_cat.line_instances, 0);
+        assert_eq!(stats_cat.point_instances, 1);
+
+        // Todas ocultas -> tudo 0
+        if let Symbology::Categorized { categories, .. } = &mut layer.symbology {
+            categories[0].visible = false;
+        }
+        assert_eq!(tessellate_layer_cpu(&layer), TessellationStats::default());
+
+        // Graduated: todas faixas ocultas -> tudo 0
+        layer.symbology = Symbology::Graduated {
+            field: "val".to_owned(),
+            method: ClassificationMethod::EqualInterval,
+            ramp: ColorRamp::Viridis,
+            classes: vec![GraduatedClass {
+                min: 0.0,
+                max: 100.0,
+                label: "0 – 100".to_owned(),
+                style: layer.style,
+                visible: false,
+            }],
+            default_style: layer.style,
+        };
+        assert_eq!(tessellate_layer_cpu(&layer), TessellationStats::default());
     }
 }

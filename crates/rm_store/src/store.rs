@@ -1206,4 +1206,151 @@ mod tests {
         assert!(!loaded.layers.contains_key(&id3));
         assert!(!loaded.nodes.contains_key(&n3));
     }
+
+    fn setup_visibility_store() -> (PlacesStore, LayerId, LayerId) {
+        use rm_core::{CategoryRule, ClassificationMethod, ColorRamp, GraduatedClass};
+
+        let mut store = PlacesStore::open_in_memory().expect("abrir memoria");
+        let mut state = WorkspaceState::default();
+        let mut history = CommandHistory::default();
+
+        let mut l1 = WorkspaceState::create_sample_layer("CatVis", 0);
+        l1.symbology = Symbology::Categorized {
+            field: "tipo".to_owned(),
+            categories: vec![
+                CategoryRule {
+                    value: "Parque".to_owned(),
+                    label: "Parque".to_owned(),
+                    style: l1.style,
+                    visible: false,
+                },
+                CategoryRule {
+                    value: "Eixo".to_owned(),
+                    label: "Eixo".to_owned(),
+                    style: LayerStyle::preset_for_index(1),
+                    visible: true,
+                },
+            ],
+            default_style: l1.style,
+        };
+        let id1 = l1.id;
+
+        let mut l2 = WorkspaceState::create_sample_layer("GradVis", 1);
+        l2.symbology = Symbology::Graduated {
+            field: "area_ha".to_owned(),
+            method: ClassificationMethod::EqualInterval,
+            ramp: ColorRamp::Viridis,
+            classes: vec![
+                GraduatedClass {
+                    min: 0.0,
+                    max: 100.0,
+                    label: "0 – 100".to_owned(),
+                    style: l2.style,
+                    visible: false,
+                },
+                GraduatedClass {
+                    min: 100.0,
+                    max: 500.0,
+                    label: "100 – 500".to_owned(),
+                    style: LayerStyle::preset_for_index(2),
+                    visible: true,
+                },
+            ],
+            default_style: l2.style,
+        };
+        let id2 = l2.id;
+
+        for (idx, layer) in [l1, l2].into_iter().enumerate() {
+            history.execute(
+                WorkspaceCommand::CreateLayer {
+                    node_id: NodeId::new(),
+                    parent: None,
+                    index: idx,
+                    layer,
+                },
+                &mut state,
+            );
+        }
+        store.save(&state).expect("salvar");
+        (store, id1, id2)
+    }
+
+    #[test]
+    fn persiste_visible_false_em_simbologia() {
+        let (store, id1, id2) = setup_visibility_store();
+        let loaded = store.load().expect("carregar");
+
+        match &loaded.layers[&id1].symbology {
+            Symbology::Categorized { categories, .. } => {
+                assert!(!categories[0].visible);
+                assert!(categories[1].visible);
+            }
+            _ => panic!("esperava Categorized"),
+        }
+        match &loaded.layers[&id2].symbology {
+            Symbology::Graduated { classes, .. } => {
+                assert!(!classes[0].visible);
+                assert!(classes[1].visible);
+            }
+            _ => panic!("esperava Graduated"),
+        }
+    }
+
+    #[test]
+    fn le_simbologia_legada_sem_campo_visible_assumindo_true() {
+        let (store, id1, id2) = setup_visibility_store();
+
+        let legacy_cat_json = serde_json::json!({
+            "Categorized": {
+                "field": "tipo",
+                "categories": [{
+                    "value": "Parque",
+                    "label": "Parque",
+                    "style": LayerStyle::default()
+                }],
+                "default_style": LayerStyle::default()
+            }
+        })
+        .to_string();
+        let legacy_grad_json = serde_json::json!({
+            "Graduated": {
+                "field": "area_ha",
+                "method": "EqualInterval",
+                "ramp": "Viridis",
+                "classes": [{
+                    "min": 0.0,
+                    "max": 500.0,
+                    "label": "0 – 500",
+                    "style": LayerStyle::default()
+                }],
+                "default_style": LayerStyle::default()
+            }
+        })
+        .to_string();
+
+        store
+            .conn
+            .execute(
+                "UPDATE rm_layer_visuals SET symbology_json = ?1 WHERE layer_id = ?2",
+                params![legacy_cat_json, id1.to_string()],
+            )
+            .expect("update legacy cat");
+        store
+            .conn
+            .execute(
+                "UPDATE rm_layer_visuals SET symbology_json = ?1 WHERE layer_id = ?2",
+                params![legacy_grad_json, id2.to_string()],
+            )
+            .expect("update legacy grad");
+
+        let loaded_legacy = store.load().expect("carregar legado sem visible");
+        match &loaded_legacy.layers[&id1].symbology {
+            Symbology::Categorized { categories, .. } => assert!(categories[0].visible),
+            _ => panic!("esperava Categorized"),
+        }
+        match &loaded_legacy.layers[&id2].symbology {
+            Symbology::Graduated { classes, .. } => assert!(classes[0].visible),
+            _ => panic!("esperava Graduated"),
+        }
+    }
 }
