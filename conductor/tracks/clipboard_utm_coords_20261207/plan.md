@@ -1,6 +1,6 @@
 # Plano de Implementação — Correção do Clipboard do Sistema e Suporte a Coordenada UTM (GD / GMS / UTM)
 
-## Fase 1: Formatação UTM em `rm_crs` e Integração com Exportação/Busca
+## Fase 1: Formatação UTM em `rm_crs` e Integração com Exportação/Busca [checkpoint: 5510894]
 
 - [x] Task: Implementar `CoordFormat::Utm`, `CoordFormat::next()` e formatação UTM direta em `rm_crs` (cf75f8f)
   - [x] Escrever testes unitários (Red) em `crates/rm_crs/src/format.rs` cobrindo: `CoordFormat::ALL` contendo 3 formatos (`DecimalDegrees`, `Dms`, `Utm`), ciclo `next()` (`GD → GMS → UTM → GD`), precisão `< 0,05 m` da formatação UTM comparada a `Reprojector::from_wgs84` no hemisfério Sul (São Paulo `23S`, Brasília `23S`), hemisfério Norte (Boa Vista `20N`, Londres `30N`, Tóquio `54N`), limites de zona (`-180°` / `+180°`), e fallback seguro fora da faixa UTM (`lat < -80°` ou `lat > 84°`) sem `NaN`.
@@ -12,7 +12,7 @@
   - [x] Ajustar `parse_coord.rs` ou `rm_export/src/layout.rs` se necessário para suportar o formato UTM gerado com fidelidade total.
   - [x] Verificar `cargo test -p rm_crs -p rm_export -p rm_app parse_coord`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 2: Clipboard Nativo do Sistema (`eframe`), Alternância Rápida na Barra de Status e Orçamento de Release
 
