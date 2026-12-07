@@ -833,4 +833,31 @@ mod tests {
         assert!(parse_coord_query("99S 333123 7394567").is_none());
         assert!(parse_coord_query("23I 333123 7394567").is_none());
     }
+
+    #[test]
+    fn roundtrip_format_lonlat_utm_com_parse_coord_query() {
+        let casos = [
+            LonLat::new(-46.633_308, -23.550_520),
+            LonLat::new(-47.8825, -15.7942),
+            LonLat::new(-60.6758, 2.8235),
+            LonLat::new(-0.1276, 51.5074),
+        ];
+        for ll in casos {
+            let formatted = rm_crs::format_lonlat(ll, rm_crs::CoordFormat::Utm);
+            let parsed = parse_coord_query(&formatted).expect("deve interpretar UTM formatado");
+            assert_eq!(parsed.kind, CoordInputKind::Utm, "{formatted}");
+            assert!(
+                approx(parsed.lonlat.lat, ll.lat, 1e-4),
+                "lat divergente para {formatted}: {} vs {}",
+                parsed.lonlat.lat,
+                ll.lat
+            );
+            assert!(
+                approx(parsed.lonlat.lon, ll.lon, 1e-4),
+                "lon divergente para {formatted}: {} vs {}",
+                parsed.lonlat.lon,
+                ll.lon
+            );
+        }
+    }
 }

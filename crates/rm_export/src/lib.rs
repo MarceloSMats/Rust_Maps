@@ -329,4 +329,22 @@ mod tests {
         assert!(entries[4].is_group_header);
         assert!(!entries.iter().any(|e| e.label == "Oculta"));
     }
+
+    #[test]
+    fn exporta_png_com_coordenadas_utm() {
+        let (ws, cam) = create_sample_workspace();
+        let map_rgba = render_cpu_fallback_map(640, 480, &cam, &ws, [232, 238, 245, 255]);
+        let opts = MapExportOptions {
+            title: "Mapa UTM".to_owned(),
+            subtitle: "Teste de coordenadas UTM".to_owned(),
+            width_px: 800,
+            height_px: 560,
+            coord_format: CoordFormat::Utm,
+            include_coords: true,
+            ..MapExportOptions::default()
+        };
+
+        let img = compose_cartographic_image(&map_rgba, &cam, &opts);
+        assert_eq!((img.width(), img.height()), (800, 560));
+    }
 }
