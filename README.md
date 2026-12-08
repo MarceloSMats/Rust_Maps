@@ -28,8 +28,9 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 ## ✨ Principais Funcionalidades
 
 ### 🗺️ Navegação e Visualização
+
 | Funcionalidade | Descrição |
-|----------------|-----------|
+| ---------------- | ----------- |
 | **Mapa Web Mercator fluido** | Zoom contínuo até nível 23 com *overzoom bilinear* na GPU, rotação, inércia e grade geográfica |
 | **Basemaps editáveis** | Catálogo com Esri World Imagery, OpenStreetMap, EOX Sentinel-2, Google (via URL customizada) e mais |
 | **Imagens históricas** | Linha do tempo **Esri World Imagery Wayback** para visualizar coberturas passadas |
@@ -37,14 +38,16 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 | **Indicador de conectividade** | Status **Online / Offline (manual ou automático)** sempre visível na barra de status |
 
 ### 📂 Meus Lugares (Persistência Unificada)
+
 - **GeoPackage transacional** (`%APPDATA%\RustMaps\meus_lugares.gpkg`) — salvamento automático atômico
 - **Sem "Lugares Temporários"**: todo arquivo importado ou desenho criado vai direto para **Meus Lugares**
 - Pastas, camadas, marcadores, rotas, polígonos, círculos e *Ground Overlays* organizados em árvore
 - **Desfazer/Refazer universal** (`Ctrl+Z` / `Ctrl+Y`) em **toda** mutação: desenho, edição de vértices, importação, estilo, rótulo, exclusão, análise espacial
 
 ### 📥 Importação / Exportação Vetorial
+
 | Formato | Importação | Exportação | Detalhes |
-|---------|:----------:|:----------:|----------|
+| --------- | :----------: | :----------: | ---------- |
 | **Shapefile (.shp / .zip)** | ✅ | ✅ | `.zip` com múltiplos `.shp` → camadas em pasta; detecção/seleção de codificação |
 | **KML / KMZ** | ✅ | ✅ | Estilos, pastas, `GroundOverlay`, balões HTML, ícones embutidos, `<NetworkLink>` |
 | **GeoPackage (.gpkg)** | ✅ | ✅ | Leitura/escrita nativa com reprojeção automática |
@@ -52,6 +55,7 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 | **GeoJSON** | ✅ | ✅ | Via WFS ou arquivo local |
 
 ### 🛰️ Serviços OGC e Camadas Online
+
 - **WMS** (1.1.1 / 1.3.0) — GetMap, GetFeatureInfo, reprojeção automática
 - **WMTS** (1.0.0) — tiles pré-cacheados, múltiplos *matrix sets*
 - **WFS** (1.1.0 / 2.0.0) — GeoJSON por tile, paginação, filtro BBOX
@@ -59,14 +63,16 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 - **Geocodificação** — Nominatim (OSM) e Photon (Komoot) com cache SQLite LRU offline
 
 ### 📊 Camadas Raster e DEM (GeoTIFF / COG)
+
 - Leitura **sob demanda** (blocos/strips, overviews, worldfile `.tfw`/`.wld` + `.prj`)
 - **Motor de pirâmide assíncrono** em SQLite (`RasterTileEngine`) com reprojeção para Web Mercator
 - Estilos DEM: **Hipsométrico**, **Terreno**, **Escala de cinza**
 - **Perfil de elevação geodésico** (`V`) — prioriza DEM local, fallback AWS Terrarium DEM, marcador sincronizado no mapa, exportação PNG do gráfico
 
 ### ✏️ Edição, Simbologia e Análise
+
 | Área | Funcionalidades |
-|------|-----------------|
+| ------ | ----------------- |
 | **Desenho** | Ponto, Linha, Polígono, Círculo, Retângulo, Texto — com *snapping* a vértices visíveis (~14 px) |
 | **Edição de vértices** | Adicionar, remover, mover, *split*, *merge* — tudo com Desfazer/Refazer |
 | **Simbologia** | Simples, **Categorizada** (valores únicos), **Graduada** (Intervalos Iguais, Quantis, Fisher-Jenks) |
@@ -78,12 +84,14 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 | **Régua geodésica** | Distância, azimute, área, perímetro — *snap* a vértices, `Alt` ignora temporariamente |
 
 ### 🎨 Exportação Cartográfica Profissional
+
 - **PNG / JPEG / PDF híbrido** (mapa raster embutido + moldura/textos vetoriais)
 - Elementos: Título, Subtítulo, **Legenda automática** (respeita visibilidade por categoria/faixa), Barra de escala, Seta de norte, Coordenadas, Atribuição obrigatória
 - Temas **Claro / Escuro** aplicados à exportação
 - Layout A4/A3/Personalizado, orientação Retrato/Paisagem, DPI configurável
 
 ### 🔧 Ferramentas Avançadas
+
 - **Busca unificada**: Coordenadas (DD, GMS, UTM), "Meus Lugares", Geocodificação online
 - **Popup de clique direito** (ferramenta Navegar): coordenadas, área/perímetro/comprimento, "Selecionar feição", "Abrir tabela", "Criar marcador aqui"
 - **Seleção múltipla**: `Ctrl`+clique adiciona/remove, `Shift`+arrastar retângulo, clique vazio limpa
@@ -95,7 +103,7 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 ## 👥 Público-Alvo
 
 | Perfil | Casos de Uso Típicos |
-|--------|---------------------|
+| -------- | --------------------- |
 | **Eng. Agrônomos / Agrimensores / Topógrafos** | Trabalho com bases brasileiras (SIGEF, CAR, IBGE em **SIRGAS 2000 / UTM / SAD69**), medições em **Alqueire Paulista (2,42 ha)** ou **Alqueire Mineiro/Goiano (4,84 ha)** |
 | **Consultores Ambientais / Rurais** | Inspeção de campo offline, análise de APP/RL, geração de mapas para relatórios |
 | **Analistas GIS / Usuários Técnicos** | Alternativa nativa e rápida a visualizadores pesados para edição rápida, análise espacial e exportação pronta para impressão |
@@ -105,17 +113,20 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 ## 📦 Instalação
 
 ### Opção 1: Download do Binário (Recomendado)
+
 1. Acesse a [página de Releases](https://github.com/MarceloSMats/Rust_Maps/releases/latest)
 2. Baixe `rustmaps-vX.Y.Z-x86_64-pc-windows-msvc.zip`
 3. Extraia em uma pasta de sua escolha
 4. Execute `rustmaps.exe` — **sem instalação, sem dependências externas**
 
 ### Opção 2: Instalador MSI (Windows)
+
 1. Baixe `rustmaps-vX.Y.Z-x86_64.msi` na página de Releases
 2. Execute e siga o assistente
 3. Atalho no Menu Iniciar e associação de arquivos `.kml`/`.kmz`/`.gpkg` (opcional)
 
 ### Opção 3: Compilar do Fonte
+
 ```powershell
 # Pré-requisitos: Rust 2024 edition (via rustup), Visual Studio Build Tools / MSVC
 git clone https://github.com/MarceloSMats/Rust_Maps.git
@@ -148,7 +159,7 @@ cargo build --release --locked
 ## ⌨️ Principais Atalhos
 
 | Atalho | Ação |
-|--------|------|
+| -------- | ------ |
 | `Ctrl+I` | Importar arquivo/arquivo zip |
 | `Ctrl+E` | Exportar camada vetorial |
 | `Ctrl+Shift+S` | Exportar mapa cartográfico (PNG/JPG/PDF) |
@@ -171,7 +182,7 @@ cargo build --release --locked
 ## 📁 Locais de Dados e Configuração
 
 | Item | Caminho (Windows) |
-|------|-------------------|
+| ------ | ------------------- |
 | **Meus Lugares** (GeoPackage) | `%APPDATA%\RustMaps\meus_lugares.gpkg` |
 | **Catálogo de basemaps** | `%APPDATA%\RustMaps\basemaps.json` |
 | **Cache de tiles/geocoding** (SQLite LRU, 5 GB padrão) | `%LOCALAPPDATA%\RustMaps\cache.sqlite` |
@@ -204,7 +215,7 @@ crates/
 ## 🎯 Metas de Desempenho (Invariantes)
 
 | Métrica | Meta | Atual (v0.9.0-rc.1) |
-|---------|------|---------------------|
+| --------- | ------ | --------------------- |
 | **Tamanho do binário** | < 30 MB | **26.2 MB** ✅ |
 | **RAM ociosa** (basemap aberto) | < 150 MB | **~4.6 MB (headless) / ~80 MB (GUI)** ✅ |
 | **Startup** (`--self-test` aquecido) | < 1 s | **98.6 ms** ✅ |
@@ -216,6 +227,7 @@ crates/
 ## 🛠️ Desenvolvimento
 
 ### Comandos Essenciais (com `.venv` ativo)
+
 ```powershell
 # Verificações de qualidade (CI roda estes)
 cargo fmt --all -- --check
@@ -224,72 +236,12 @@ cargo test --workspace
 
 # Execução
 cargo run -p rm_app
-
-# Build release otimizado
-cargo build --release --locked
-
-# Benchmarks (criterion)
-cargo bench -p rm_render --bench tessellation
-cargo bench -p rm_io --bench import_shp
-cargo bench -p rm_core --bench spatial_query
-
-# Profiling
-cargo run -p rm_app -- --profile          # tracing spans no console
-cargo build -p rm_app --features tracy    # captura no profiler Tracy
 ```
 
-### Variáveis de Ambiente Úteis
-| Variável | Efeito |
-|----------|--------|
-| `RUSTMAPS_PROFILE=1` | Ativa tracing `debug` + spans de performance |
-| `--self-test` | Teste headless de inicialização (exit code 0 = OK) |
-| `--check-budget` | Benchmark completo de importação + tesselação 100k polígonos |
+Para gerar o executável otimizado:
 
----
-
-## 📋 Changelog e Versionamento
-
-- **Changelog**: [CHANGELOG.md](CHANGELOG.md) — padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) + [SemVer](https://semver.org/lang/pt-BR/)
-- **Versão atual**: `0.9.0-rc.1` (pré-release)
-- **Política**: PATCH para correções, MINOR para features compatíveis, MAJOR apenas sob solicitação explícita
-
----
-
-## 📄 Licença
-
-Dual-licenciado sob **MIT** ou **Apache-2.0** — a sua escolha.
-
-```
-Copyright (c) 2024-presente Marcelo S. Matsumura
-
-Licenciado sob a Licença MIT (LICENSE-MIT ou http://opensource.org/licenses/MIT)
-ou sob a Licença Apache, Versão 2.0 (LICENSE-APACHE ou http://www.apache.org/licenses/LICENSE-2.0)
+```powershell
+cargo build --release
 ```
 
-Todas as dependências de terceiros (526 componentes) têm licenças compatíveis — veja [`assets/THIRD_PARTY_LICENSES.txt`](assets/THIRD_PARTY_LICENSES.txt) ou a aba **Licenças de Terceiros** na janela **Sobre** do aplicativo.
-
----
-
-## 🔗 Links Úteis
-
-- **Repositório**: https://github.com/MarceloSMats/Rust_Maps
-- **Releases / Downloads**: https://github.com/MarceloSMats/Rust_Maps/releases
-- **Issues / Bug Tracker**: https://github.com/MarceloSMats/Rust_Maps/issues
-- **Discussões**: https://github.com/MarceloSMats/Rust_Maps/discussions
-- **Documentação técnica (conductor/)**: [conductor/index.md](conductor/index.md)
-
----
-
-## 🙏 Agradecimentos
-
-Construído com ecossistema Rust incrível: `egui`, `wgpu`, `proj4rs`, `geographiclib-rs`, `geo`/`geo-types`, `rstar`, `lyon_tessellation`, `rusqlite`, `reqwest`/`rustls`, `tokio`, `rayon`, `image`/`tiff`, `shapefile`, `quick-xml`, `csv`, `wkt`, `serde`, `tracing`/`tracy`, `criterion` e muitos outros.
-
----
-
-<div align="center">
-
-**Feito com ❤️ e Rust no Brasil** 🇧🇷
-
-*RustMaps — Geoespacial nativo, offline-first, em PT-BR.*
-
-</div>
+O binário final fica em `target/release/rustmaps.exe`.
