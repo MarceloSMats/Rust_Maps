@@ -2,6 +2,17 @@
 
 Todas as mudanças notáveis deste projeto são documentadas neste arquivo, seguindo o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.9.1-rc.1] — 2026-12-09 (Pré-release)
+
+### Adicionado
+- **Suporte abrangente a redes corporativas (`WinHTTP` + `reqwest`)**:
+  - Cliente HTTP dual unificado (`rm_tiles::http`) para mapas base (`Esri`, `Sentinel-2`, `OSM`), metadados, `Wayback`, `WMS`/`WMTS`/`WFS`, `KML <NetworkLink>`, elevação `Terrarium` e geocodificação.
+  - Suporte nativo no Windows via `WinHTTP` (`rm_tiles::winhttp`) a proxy automático por script `.pac` / `WPAD` (`AutoConfigURL`), autenticação corporativa `Active Directory` (`Negotiate`/`Kerberos`/`NTLM`), e certificados confiáveis do Windows (`Schannel`) com fallback automático.
+  - Seção **Rede e Proxy Corporativo** nas Configurações com detecção de proxy do sistema, seleção de motor HTTP (`Automático`, `WinHTTP`, `Rustls`), modo de proxy (`Automático`, `Manual` com usuário/senha e `No Proxy`, `Direto`), importação de certificado CA corporativo (`.pem`/`.crt`/`.cer`/`.der`), opções avançadas (`timeout`, `User-Agent`, `HTTP/1.1`, ignorar erros TLS) e botão **Testar conexão** com diagnóstico e sugestões em PT-BR.
+
+### Corrigido
+- Erros de rede corporativa (HTTP `407`, falha de certificado TLS, timeout, DNS, HTTP `403`) deixam de falhar silenciosamente e passam a ser registrados e exibidos na barra de status e nas configurações.
+
 ## [0.9.0-rc.1] — 2026-12-07 (Pré-release)
 
 ### Adicionado

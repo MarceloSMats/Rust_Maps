@@ -2,11 +2,12 @@
 //! amostragem bilinear e provedor com cache `SQLite` + LRU em memória.
 
 use crate::cache::{CacheError, TileCache};
+use crate::http::{HttpClient, global_network_config, global_network_config_version};
 use crate::source::{SourceCategory, TileScheme, TileSource};
 use rm_crs::{LonLat, TileCoord, mercator};
 use std::collections::VecDeque;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Identificador da fonte `AWS Terrarium DEM` no `TileCache`.
 pub const TERRARIUM_SOURCE_ID: &str = "aws-terrarium-dem";
@@ -147,7 +148,8 @@ pub struct TerrariumProvider {
     lru: VecDeque<(TileCoord, image::RgbaImage)>,
     lru_capacity: usize,
     runtime: tokio::runtime::Runtime,
-    client: reqwest::Client,
+    client: HttpClient,
+    net_version: u64,
 }
 
 impl TerrariumProvider {
@@ -173,23 +175,13 @@ impl TerrariumProvider {
         allow_online: bool,
         base_url_override: Option<String>,
     ) -> Result<Self, CacheError> {
-        // `ring` evita dependência de CMake/NASM do `aws-lc-rs` no Windows.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(CacheError::Io)?;
 
-        let client = reqwest::Client::builder()
-            .user_agent(concat!(
-                "RustMaps/",
-                env!("CARGO_PKG_VERSION"),
-                " (Desktop GIS)"
-            ))
-            .timeout(Duration::from_secs(10))
-            .build()
+        let net_version = global_network_config_version();
+        let client = HttpClient::new(&global_network_config())
             .map_err(|err| CacheError::Io(std::io::Error::other(err)))?;
 
         Ok(Self {
@@ -202,6 +194,7 @@ impl TerrariumProvider {
             lru_capacity: DEFAULT_MEMORY_LRU_CAPACITY,
             runtime,
             client,
+            net_version,
         })
     }
 
@@ -273,6 +266,14 @@ impl TerrariumProvider {
             return None;
         }
 
+        let current_net_version = global_network_config_version();
+        if current_net_version != self.net_version {
+            if let Ok(updated) = HttpClient::new(&global_network_config()) {
+                self.client = updated;
+            }
+            self.net_version = current_net_version;
+        }
+
         let url = self.format_tile_url(coord);
         let (bytes, etag) = self.fetch_tile_bytes(&url)?;
         let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
@@ -319,17 +320,11 @@ impl TerrariumProvider {
     fn fetch_tile_bytes(&self, url: &str) -> Option<(Vec<u8>, Option<String>)> {
         let client = &self.client;
         self.runtime.block_on(async move {
-            let resp = client.get(url).send().await.ok()?;
-            if !resp.status().is_success() {
+            let resp = client.get(url, None).await.ok()?;
+            if !(200..300).contains(&resp.status) {
                 return None;
             }
-            let etag = resp
-                .headers()
-                .get(reqwest::header::ETAG)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            let bytes = resp.bytes().await.ok()?;
-            Some((bytes.to_vec(), etag))
+            Some((resp.body, resp.etag))
         })
     }
 }

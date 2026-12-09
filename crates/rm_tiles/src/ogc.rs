@@ -1,9 +1,9 @@
 //! Parsers `OGC WMS` (1.1.1 / 1.3.0) e `WMTS` (1.0.0) a partir de `GetCapabilities`.
 
+use crate::http::{HttpClient, global_network_config};
 use crate::source::{SourceCategory, TileScheme, TileSource};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use std::time::Duration;
 
 /// Estilo anunciado para uma camada `WMS` ou `WMTS`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,32 +66,14 @@ pub fn build_capabilities_url(base_url: &str, service: &str) -> String {
 
 /// Faz download HTTP síncrono (em thread de trabalho) dos bytes de uma URL.
 pub fn fetch_bytes_online(url: &str) -> Result<Vec<u8>, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("RustMaps/0.1 (Obras e SIG Offline)")
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|err| format!("Falha ao iniciar cliente HTTP: {err}"))?;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("Falha no runtime assíncrono: {err}"))?;
-
-    rt.block_on(async move {
-        let resp = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|err| format!("Falha ao consultar serviço: {err}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Serviço retornou status HTTP {}", resp.status()));
-        }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|err| format!("Falha ao ler resposta do serviço: {err}"))?;
-        Ok(bytes.to_vec())
-    })
+    let client = HttpClient::new(&global_network_config())?;
+    let resp = client
+        .get_blocking(url, None)
+        .map_err(|err| format!("Falha ao consultar serviço: {err}"))?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("Serviço retornou status HTTP {}", resp.status));
+    }
+    Ok(resp.body)
 }
 
 /// Faz download HTTP síncrono (em thread de trabalho) de um documento `XML`/`JSON` textual.

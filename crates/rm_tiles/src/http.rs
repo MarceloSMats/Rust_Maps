@@ -1,0 +1,1073 @@
+//! Cliente HTTP unificado para redes domésticas e corporativas (`reqwest` + `WinHTTP` no Windows).
+//!
+//! Trata automaticamente proxy do sistema, scripts `.pac`/`WPAD`, autenticação `Active Directory`
+//! (`Negotiate`/`Kerberos`/`NTLM`), certificados CA corporativos e diagnóstico de conectividade.
+
+use reqwest::header::{ETAG, IF_NONE_MATCH};
+use serde::{Deserialize, Serialize};
+use std::error::Error as StdError;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use crate::winhttp::{WinHttpRequestOpts, WinHttpSession, detect_windows_system_proxy};
+
+const BROWSER_COMPAT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const DEFAULT_RUSTMAPS_USER_AGENT: &str =
+    concat!("RustMaps/", env!("CARGO_PKG_VERSION"), " (Desktop GIS)");
+
+/// Estratégia de proxy utilizada nas requisições HTTP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ProxyMode {
+    /// Detecta automaticamente proxy do sistema, variáveis de ambiente e `PAC`/`WPAD`.
+    #[default]
+    System,
+    /// Usa endereço de proxy e credenciais informados manualmente.
+    Manual,
+    /// Conecta diretamente na internet, ignorando proxies configurados.
+    Direct,
+}
+
+impl ProxyMode {
+    pub const ALL: [Self; 3] = [Self::System, Self::Manual, Self::Direct];
+}
+
+/// Motor HTTP selecionado para o tráfego de rede.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HttpBackend {
+    /// Usa `reqwest` e alterna automaticamente para `WinHTTP` no Windows quando necessário.
+    #[default]
+    Auto,
+    /// Força a pilha nativa do Windows (`WinHTTP` + `Schannel` + `PAC`/`WPAD` + `AD SSO`).
+    WinHttp,
+    /// Força o cliente `reqwest` (`rustls`).
+    Reqwest,
+}
+
+impl HttpBackend {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::WinHttp, Self::Reqwest];
+}
+
+/// Identificação `User-Agent` enviada nas requisições.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UserAgentPreset {
+    #[default]
+    RustMaps,
+    BrowserCompat,
+}
+
+impl UserAgentPreset {
+    pub const ALL: [Self; 2] = [Self::RustMaps, Self::BrowserCompat];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RustMaps => DEFAULT_RUSTMAPS_USER_AGENT,
+            Self::BrowserCompat => BROWSER_COMPAT_USER_AGENT,
+        }
+    }
+}
+
+/// Preferências persistentes de rede, proxy e TLS do aplicativo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    pub backend: HttpBackend,
+    pub proxy_mode: ProxyMode,
+    pub proxy_url: String,
+    pub proxy_username: String,
+    pub proxy_password: String,
+    pub no_proxy: String,
+    pub custom_ca_cert_path: Option<PathBuf>,
+    pub accept_invalid_certs: bool,
+    pub force_http1: bool,
+    pub user_agent: UserAgentPreset,
+    pub timeout_secs: u64,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            backend: HttpBackend::Auto,
+            proxy_mode: ProxyMode::System,
+            proxy_url: String::new(),
+            proxy_username: String::new(),
+            proxy_password: String::new(),
+            no_proxy: String::new(),
+            custom_ca_cert_path: None,
+            accept_invalid_certs: false,
+            force_http1: false,
+            user_agent: UserAgentPreset::RustMaps,
+            timeout_secs: 20,
+        }
+    }
+}
+
+/// Resposta HTTP unificada retornada pelo `HttpClient`.
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub etag: Option<String>,
+    pub body: Vec<u8>,
+    pub backend_used: &'static str,
+}
+
+/// Classificação de falhas de rede para fallback e diagnóstico na UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpErrorKind {
+    ProxyAuth,
+    Tls,
+    Timeout,
+    Dns,
+    Proxy,
+    Connect,
+    HttpStatus(u16),
+    Other,
+}
+
+/// Erro HTTP estruturado com mensagem legível em PT-BR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpError {
+    pub kind: HttpErrorKind,
+    pub message: String,
+}
+
+impl HttpError {
+    #[must_use]
+    pub fn new(kind: HttpErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl StdError for HttpError {}
+
+/// Resultado individual de um endpoint testado no diagnóstico de rede.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectivityCheckItem {
+    pub name: String,
+    pub url: String,
+    pub ok: bool,
+    pub detail: String,
+    pub latency_ms: u64,
+    pub backend: Option<String>,
+    pub error_kind: Option<HttpErrorKind>,
+}
+
+/// Relatório consolidado do diagnóstico de conectividade corporativa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectivityReport {
+    pub system_proxy_summary: String,
+    pub items: Vec<ConnectivityCheckItem>,
+    pub suggestion: Option<String>,
+}
+
+static GLOBAL_NET_CONFIG: OnceLock<RwLock<NetworkConfig>> = OnceLock::new();
+static GLOBAL_NET_VERSION: AtomicU64 = AtomicU64::new(1);
+
+fn global_lock() -> &'static RwLock<NetworkConfig> {
+    GLOBAL_NET_CONFIG.get_or_init(|| RwLock::new(NetworkConfig::default()))
+}
+
+/// Atualiza a configuração global de rede usada por chamadas auxiliares (`OGC`, `WFS`, `DEM`).
+pub fn set_global_network_config(cfg: NetworkConfig) {
+    if let Ok(mut guard) = global_lock().write() {
+        *guard = cfg;
+    }
+    GLOBAL_NET_VERSION.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Retorna uma cópia da configuração global de rede atual.
+#[must_use]
+pub fn global_network_config() -> NetworkConfig {
+    global_lock()
+        .read()
+        .map_or_else(|_| NetworkConfig::default(), |guard| guard.clone())
+}
+
+/// Versão monotônica incrementada sempre que [`set_global_network_config`] é chamado.
+#[must_use]
+pub fn global_network_config_version() -> u64 {
+    GLOBAL_NET_VERSION.load(Ordering::Acquire)
+}
+
+/// Retorna um resumo em PT-BR do proxy detectado no ambiente e no sistema operacional.
+#[must_use]
+pub fn detect_system_proxy_summary() -> String {
+    let env_proxy = first_env_proxy();
+    #[cfg(windows)]
+    let win_summary = detect_windows_system_proxy().summary_pt_br();
+    #[cfg(not(windows))]
+    let win_summary = "Padrão do sistema (variáveis de ambiente)".to_owned();
+
+    match env_proxy {
+        Some(env_val) => format!("{win_summary} • Variável de ambiente: {env_val}"),
+        None => win_summary,
+    }
+}
+
+fn first_env_proxy() -> Option<String> {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .find_map(|key| std::env::var(key).ok())
+    .map(|v| v.trim().to_owned())
+    .filter(|v| !v.is_empty())
+}
+
+/// Extrai o proxy para `scheme` (`"http"` ou `"https"`) do formato `ProxyServer` do Windows,
+/// que pode ser `"host:porta"` simples ou `"http=p1:8080;https=p2:8443"`.
+#[must_use]
+pub fn parse_windows_proxy_server(raw: &str, scheme: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('=') {
+        return Some(normalize_proxy_url(trimmed));
+    }
+
+    let mut fallback_http = None;
+    let mut fallback_socks = None;
+    for entry in trimmed.split(';') {
+        let entry = entry.trim();
+        let Some((proto, addr)) = entry.split_once('=') else {
+            continue;
+        };
+        let proto_lower = proto.trim().to_ascii_lowercase();
+        let addr_trimmed = addr.trim();
+        if addr_trimmed.is_empty() {
+            continue;
+        }
+        if proto_lower == scheme {
+            return Some(normalize_proxy_url(addr_trimmed));
+        }
+        if proto_lower == "http" && fallback_http.is_none() {
+            fallback_http = Some(normalize_proxy_url(addr_trimmed));
+        } else if proto_lower == "socks" && fallback_socks.is_none() {
+            let socks_url = if addr_trimmed.contains("://") {
+                addr_trimmed.to_owned()
+            } else {
+                format!("socks5://{addr_trimmed}")
+            };
+            fallback_socks = Some(socks_url);
+        }
+    }
+    fallback_http.or(fallback_socks)
+}
+
+/// Garante um esquema válido na URL de proxy (`http://` por padrão quando ausente).
+#[must_use]
+pub fn normalize_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("socks4://")
+        || lower.starts_with("socks4a://")
+        || lower.starts_with("socks5://")
+        || lower.starts_with("socks5h://")
+    {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+/// Verifica se a URL aponta para loopback local (`127.0.0.1`, `localhost`, `[::1]`).
+#[must_use]
+pub fn is_loopback_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if host_port.starts_with("[::1]") {
+        return true;
+    }
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    host == "127.0.0.1" || host == "localhost"
+}
+
+fn is_socks_proxy(url: &str) -> bool {
+    url.trim().to_ascii_lowercase().starts_with("socks")
+}
+
+fn load_custom_certificates(path: &Path) -> Result<Vec<reqwest::Certificate>, String> {
+    let bytes = fs::read(path).map_err(|err| {
+        format!(
+            "Não foi possível ler o certificado CA em {}: {err}",
+            path.display()
+        )
+    })?;
+    if bytes.is_empty() {
+        return Err(format!(
+            "O arquivo de certificado CA está vazio: {}",
+            path.display()
+        ));
+    }
+
+    if let Ok(bundle) = reqwest::Certificate::from_pem_bundle(&bytes)
+        && !bundle.is_empty()
+    {
+        return Ok(bundle);
+    }
+    if let Ok(single_pem) = reqwest::Certificate::from_pem(&bytes) {
+        return Ok(vec![single_pem]);
+    }
+    if let Ok(der) = reqwest::Certificate::from_der(&bytes) {
+        return Ok(vec![der]);
+    }
+
+    Err(format!(
+        "Formato de certificado inválido em {} (use .pem, .crt, .cer ou .der).",
+        path.display()
+    ))
+}
+
+fn build_reqwest_client(cfg: &NetworkConfig) -> Result<reqwest::Client, String> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let timeout = Duration::from_secs(cfg.timeout_secs.clamp(5, 120));
+    let connect_timeout = Duration::from_secs(cfg.timeout_secs.clamp(5, 25));
+
+    let mut builder = reqwest::Client::builder()
+        .user_agent(cfg.user_agent.as_str())
+        .timeout(timeout)
+        .connect_timeout(connect_timeout);
+
+    if cfg.force_http1 {
+        builder = builder.http1_only();
+    }
+    if cfg.accept_invalid_certs {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    if let Some(ca_path) = &cfg.custom_ca_cert_path {
+        let trimmed = ca_path.to_string_lossy();
+        if !trimmed.trim().is_empty() {
+            let certs = load_custom_certificates(ca_path)?;
+            builder = builder.tls_certs_merge(certs);
+        }
+    }
+
+    match cfg.proxy_mode {
+        ProxyMode::Direct => {
+            builder = builder.no_proxy();
+        }
+        ProxyMode::Manual => {
+            let proxy_url = normalize_proxy_url(&cfg.proxy_url);
+            if proxy_url.is_empty() {
+                return Err(
+                    "Informe o endereço do proxy manual (ex.: http://proxy:8080).".to_owned(),
+                );
+            }
+            let mut proxy = reqwest::Proxy::all(&proxy_url)
+                .map_err(|err| format!("Endereço de proxy inválido ({proxy_url}): {err}"))?;
+            if !cfg.proxy_username.trim().is_empty() {
+                proxy = proxy.basic_auth(cfg.proxy_username.trim(), &cfg.proxy_password);
+            }
+            if !cfg.no_proxy.trim().is_empty() {
+                proxy = proxy.no_proxy(reqwest::NoProxy::from_string(cfg.no_proxy.trim()));
+            }
+            builder = builder.proxy(proxy);
+        }
+        ProxyMode::System =>
+        {
+            #[cfg(windows)]
+            if first_env_proxy().is_none() {
+                let snap = detect_windows_system_proxy();
+                if let Some(raw_srv) = &snap.proxy_server
+                    && raw_srv.contains('=')
+                {
+                    let no_proxy = snap
+                        .proxy_bypass
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.replace(';', ","));
+                    let np_obj = no_proxy.as_deref().and_then(reqwest::NoProxy::from_string);
+                    if let Some(http_p) = parse_windows_proxy_server(raw_srv, "http")
+                        && let Ok(p) = reqwest::Proxy::http(&http_p)
+                    {
+                        builder = builder.proxy(p.no_proxy(np_obj.clone()));
+                    }
+                    if let Some(https_p) = parse_windows_proxy_server(raw_srv, "https")
+                        && let Ok(p) = reqwest::Proxy::https(&https_p)
+                    {
+                        builder = builder.proxy(p.no_proxy(np_obj));
+                    }
+                }
+            }
+        }
+    }
+
+    builder
+        .build()
+        .map_err(|err| format!("Falha ao construir cliente HTTP: {err}"))
+}
+
+/// Cliente HTTP dual (`reqwest` + `WinHTTP` no Windows) pronto para uso concorrente.
+#[derive(Clone)]
+pub struct HttpClient {
+    config: NetworkConfig,
+    reqwest: reqwest::Client,
+    #[cfg(windows)]
+    winhttp: Option<Arc<WinHttpSession>>,
+    #[cfg(windows)]
+    prefer_winhttp: Arc<AtomicBool>,
+}
+
+impl HttpClient {
+    /// Constrói um novo `HttpClient` a partir de `config`.
+    pub fn new(config: &NetworkConfig) -> Result<Self, String> {
+        let reqwest = build_reqwest_client(config)?;
+
+        #[cfg(windows)]
+        let (winhttp, prefer_winhttp) = init_winhttp_for_config(config)?;
+
+        Ok(Self {
+            config: config.clone(),
+            reqwest,
+            #[cfg(windows)]
+            winhttp,
+            #[cfg(windows)]
+            prefer_winhttp: Arc::new(AtomicBool::new(prefer_winhttp)),
+        })
+    }
+
+    /// Indica qual motor HTTP está ativo prioritariamente nesta sessão.
+    #[must_use]
+    pub fn active_backend_label(&self) -> &'static str {
+        #[cfg(windows)]
+        {
+            if self.winhttp.is_some()
+                && (self.config.backend == HttpBackend::WinHttp
+                    || self.prefer_winhttp.load(Ordering::Relaxed))
+            {
+                return "WinHTTP";
+            }
+        }
+        "reqwest"
+    }
+
+    /// Executa um `GET` assíncrono com suporte opcional a `If-None-Match` e fallback automático.
+    pub async fn get(
+        &self,
+        url: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<HttpResponse, HttpError> {
+        if is_loopback_url(url) {
+            #[cfg(windows)]
+            if self.config.backend == HttpBackend::WinHttp
+                && let Some(session) = &self.winhttp
+            {
+                return self
+                    .run_winhttp(Arc::clone(session), url, if_none_match)
+                    .await;
+            }
+            return self.run_reqwest(url, if_none_match).await;
+        }
+
+        match self.config.backend {
+            HttpBackend::Reqwest => self.run_reqwest(url, if_none_match).await,
+            HttpBackend::WinHttp => {
+                #[cfg(windows)]
+                if let Some(session) = &self.winhttp {
+                    return self
+                        .run_winhttp(Arc::clone(session), url, if_none_match)
+                        .await;
+                }
+                self.run_reqwest(url, if_none_match).await
+            }
+            HttpBackend::Auto => {
+                #[cfg(windows)]
+                {
+                    if self.prefer_winhttp.load(Ordering::Relaxed)
+                        && let Some(session) = &self.winhttp
+                    {
+                        return self
+                            .run_winhttp(Arc::clone(session), url, if_none_match)
+                            .await;
+                    }
+
+                    match self.run_reqwest(url, if_none_match).await {
+                        Ok(resp) => Ok(resp),
+                        Err(req_err) => {
+                            if should_fallback_to_winhttp(req_err.kind)
+                                && let Some(session) = &self.winhttp
+                            {
+                                match self
+                                    .run_winhttp(Arc::clone(session), url, if_none_match)
+                                    .await
+                                {
+                                    Ok(win_resp) => {
+                                        self.prefer_winhttp.store(true, Ordering::Relaxed);
+                                        tracing::info!(
+                                            "Fallback automático para WinHTTP bem-sucedido após falha no reqwest ({:?})",
+                                            req_err.kind
+                                        );
+                                        Ok(win_resp)
+                                    }
+                                    Err(win_err) => {
+                                        if req_err.kind == HttpErrorKind::ProxyAuth
+                                            || win_err.kind == HttpErrorKind::ProxyAuth
+                                        {
+                                            Err(win_err)
+                                        } else {
+                                            Err(HttpError::new(
+                                                win_err.kind,
+                                                format!(
+                                                    "{} | {}",
+                                                    req_err.message, win_err.message
+                                                ),
+                                            ))
+                                        }
+                                    }
+                                }
+                            } else {
+                                Err(req_err)
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    self.run_reqwest(url, if_none_match).await
+                }
+            }
+        }
+    }
+
+    /// Executa um `GET` síncrono (ideal para threads dedicadas como `OGC`, `WFS` e diagnóstico).
+    pub fn get_blocking(
+        &self,
+        url: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<HttpResponse, HttpError> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| {
+                HttpError::new(
+                    HttpErrorKind::Other,
+                    format!("Falha ao criar runtime HTTP: {err}"),
+                )
+            })?;
+        rt.block_on(self.get(url, if_none_match))
+    }
+
+    async fn run_reqwest(
+        &self,
+        url: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<HttpResponse, HttpError> {
+        let mut req = self.reqwest.get(url);
+        if let Some(tag) = if_none_match {
+            req = req.header(IF_NONE_MATCH, tag);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| classify_reqwest_error(&err))?;
+
+        let status = resp.status().as_u16();
+        if status == 407 {
+            return Err(HttpError::new(
+                HttpErrorKind::ProxyAuth,
+                "Proxy corporativo exigiu autenticação (HTTP 407).",
+            ));
+        }
+
+        let etag = resp
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+
+        if status == 304 {
+            return Ok(HttpResponse {
+                status,
+                etag,
+                body: Vec::new(),
+                backend_used: "reqwest",
+            });
+        }
+
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|err| classify_reqwest_error(&err))?;
+
+        Ok(HttpResponse {
+            status,
+            etag,
+            body: bytes.to_vec(),
+            backend_used: "reqwest",
+        })
+    }
+
+    #[cfg(windows)]
+    async fn run_winhttp(
+        &self,
+        session: Arc<WinHttpSession>,
+        url: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<HttpResponse, HttpError> {
+        let url_owned = url.to_owned();
+        let etag_owned = if_none_match.map(str::to_owned);
+        let user_owned = self.config.proxy_username.clone();
+        let pass_owned = self.config.proxy_password.clone();
+        let accept_invalid = self.config.accept_invalid_certs;
+
+        tokio::task::spawn_blocking(move || {
+            let opts = WinHttpRequestOpts {
+                proxy_username: &user_owned,
+                proxy_password: &pass_owned,
+                accept_invalid_certs: accept_invalid,
+            };
+            session.get(&url_owned, etag_owned.as_deref(), &opts)
+        })
+        .await
+        .map_err(|err| {
+            HttpError::new(
+                HttpErrorKind::Other,
+                format!("Falha na tarefa bloqueante WinHTTP: {err}"),
+            )
+        })?
+    }
+}
+
+#[cfg(windows)]
+fn init_winhttp_for_config(
+    config: &NetworkConfig,
+) -> Result<(Option<Arc<WinHttpSession>>, bool), String> {
+    let has_custom_ca = config
+        .custom_ca_cert_path
+        .as_ref()
+        .is_some_and(|p| !p.to_string_lossy().trim().is_empty());
+    let has_socks = (config.proxy_mode == ProxyMode::Manual && is_socks_proxy(&config.proxy_url))
+        || (config.proxy_mode == ProxyMode::System
+            && first_env_proxy().is_some_and(|p| is_socks_proxy(&p)));
+
+    if config.backend == HttpBackend::Reqwest || has_custom_ca || has_socks {
+        return Ok((None, false));
+    }
+
+    let session = match WinHttpSession::new(config, config.user_agent.as_str()) {
+        Ok(s) => Some(Arc::new(s)),
+        Err(err) => {
+            if config.backend == HttpBackend::WinHttp {
+                return Err(err);
+            }
+            tracing::warn!("WinHTTP indisponível no modo automático: {err}");
+            None
+        }
+    };
+
+    let prefer = session.is_some()
+        && (config.backend == HttpBackend::WinHttp
+            || (config.proxy_mode == ProxyMode::System
+                && first_env_proxy().is_none()
+                && detect_windows_system_proxy().has_complex_proxy()));
+
+    Ok((session, prefer))
+}
+
+#[cfg(windows)]
+const fn should_fallback_to_winhttp(kind: HttpErrorKind) -> bool {
+    matches!(
+        kind,
+        HttpErrorKind::ProxyAuth
+            | HttpErrorKind::Tls
+            | HttpErrorKind::Proxy
+            | HttpErrorKind::Connect
+            | HttpErrorKind::Timeout
+    )
+}
+
+fn classify_reqwest_error(err: &reqwest::Error) -> HttpError {
+    if err.is_timeout() {
+        return HttpError::new(
+            HttpErrorKind::Timeout,
+            "Tempo limite esgotado ao aguardar resposta do servidor/proxy.",
+        );
+    }
+
+    let mut chain = String::new();
+    let mut current: Option<&dyn StdError> = Some(err);
+    while let Some(node) = current {
+        if !chain.is_empty() {
+            chain.push_str(" | ");
+        }
+        chain.push_str(&node.to_string());
+        current = node.source();
+    }
+    let lower = chain.to_ascii_lowercase();
+
+    if lower.contains("certificate")
+        || lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("unknownissuer")
+        || lower.contains("unknown issuer")
+        || lower.contains("webpki")
+        || lower.contains("handshake")
+    {
+        return HttpError::new(
+            HttpErrorKind::Tls,
+            format!(
+                "Erro de certificado TLS/SSL (possível inspeção HTTPS corporativa). Informe o certificado CA da empresa ou teste com WinHTTP. Detalhe: {chain}"
+            ),
+        );
+    }
+
+    if lower.contains("proxy") || lower.contains("tunnel") {
+        return HttpError::new(
+            HttpErrorKind::Proxy,
+            format!("Falha ao conectar via proxy: {chain}"),
+        );
+    }
+
+    if lower.contains("dns")
+        || lower.contains("resolve")
+        || lower.contains("no such host")
+        || lower.contains("name or service not known")
+    {
+        return HttpError::new(
+            HttpErrorKind::Dns,
+            format!("Falha ao resolver endereço (DNS): {chain}"),
+        );
+    }
+
+    if err.is_connect() {
+        return HttpError::new(
+            HttpErrorKind::Connect,
+            format!("Não foi possível conectar ao servidor/proxy: {chain}"),
+        );
+    }
+
+    HttpError::new(HttpErrorKind::Other, format!("Erro de rede: {chain}"))
+}
+
+/// Executa uma bateria rápida de testes contra Esri, Sentinel-2 e OpenStreetMap.
+#[must_use]
+pub fn run_connectivity_diagnostics(config: &NetworkConfig) -> ConnectivityReport {
+    let system_proxy_summary = detect_system_proxy_summary();
+    let mut test_cfg = config.clone();
+    test_cfg.timeout_secs = test_cfg.timeout_secs.clamp(5, 12);
+
+    let endpoints = [
+        (
+            "Esri Satélite (World Imagery)",
+            "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/0/0/0",
+        ),
+        (
+            "EOX Sentinel-2 Cloudless",
+            "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2021_3857/default/GoogleMapsCompatible/0/0/0.jpg",
+        ),
+        (
+            "OpenStreetMap Padrão",
+            "https://tile.openstreetmap.org/0/0/0.png",
+        ),
+    ];
+
+    let client = match HttpClient::new(&test_cfg) {
+        Ok(c) => c,
+        Err(err) => {
+            let items = endpoints
+                .into_iter()
+                .map(|(name, url)| ConnectivityCheckItem {
+                    name: name.to_owned(),
+                    url: url.to_owned(),
+                    ok: false,
+                    detail: err.clone(),
+                    latency_ms: 0,
+                    backend: None,
+                    error_kind: Some(HttpErrorKind::Other),
+                })
+                .collect();
+            return ConnectivityReport {
+                system_proxy_summary,
+                items,
+                suggestion: Some(
+                    "Corrija as configurações de proxy ou certificado CA informadas antes de testar novamente."
+                        .to_owned(),
+                ),
+            };
+        }
+    };
+
+    let mut items = Vec::with_capacity(endpoints.len());
+    for (name, url) in endpoints {
+        let start = Instant::now();
+        let res = client.get_blocking(url, None);
+        let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        match res {
+            Ok(resp) if (200..300).contains(&resp.status) => {
+                items.push(ConnectivityCheckItem {
+                    name: name.to_owned(),
+                    url: url.to_owned(),
+                    ok: true,
+                    detail: format!("HTTP {} ({} bytes)", resp.status, resp.body.len()),
+                    latency_ms,
+                    backend: Some(resp.backend_used.to_owned()),
+                    error_kind: None,
+                });
+            }
+            Ok(resp) => {
+                let kind = HttpErrorKind::HttpStatus(resp.status);
+                items.push(ConnectivityCheckItem {
+                    name: name.to_owned(),
+                    url: url.to_owned(),
+                    ok: false,
+                    detail: format!("Servidor/proxy retornou HTTP {}", resp.status),
+                    latency_ms,
+                    backend: Some(resp.backend_used.to_owned()),
+                    error_kind: Some(kind),
+                });
+            }
+            Err(err) => {
+                items.push(ConnectivityCheckItem {
+                    name: name.to_owned(),
+                    url: url.to_owned(),
+                    ok: false,
+                    detail: err.message,
+                    latency_ms,
+                    backend: None,
+                    error_kind: Some(err.kind),
+                });
+            }
+        }
+    }
+
+    let suggestion = build_diagnostic_suggestion(&items, config);
+    ConnectivityReport {
+        system_proxy_summary,
+        items,
+        suggestion,
+    }
+}
+
+fn build_diagnostic_suggestion(
+    items: &[ConnectivityCheckItem],
+    config: &NetworkConfig,
+) -> Option<String> {
+    if items.iter().all(|i| i.ok) {
+        return Some("Todos os provedores responderam normalmente.".to_owned());
+    }
+    if items
+        .iter()
+        .any(|i| i.error_kind == Some(HttpErrorKind::ProxyAuth))
+    {
+        return Some(
+            "O proxy corporativo exigiu autenticação (HTTP 407). Selecione o modo Proxy Manual e informe seu usuário e senha de rede, ou use o motor WinHTTP com SSO."
+                .to_owned(),
+        );
+    }
+    if items
+        .iter()
+        .any(|i| i.error_kind == Some(HttpErrorKind::Tls))
+    {
+        return Some(
+            "Falha de certificado TLS (inspeção HTTPS corporativa). Selecione o arquivo .pem/.crt da CA da empresa, mude o motor para WinHTTP ou habilite 'Ignorar erros TLS' nas opções avançadas."
+                .to_owned(),
+        );
+    }
+    if items
+        .iter()
+        .any(|i| i.error_kind == Some(HttpErrorKind::HttpStatus(403)))
+    {
+        return Some(
+            "O proxy/firewall bloqueou a requisição (HTTP 403). Tente ativar 'Compatível com navegador' no User-Agent das opções avançadas."
+                .to_owned(),
+        );
+    }
+    if items.iter().any(|i| {
+        matches!(
+            i.error_kind,
+            Some(HttpErrorKind::Proxy | HttpErrorKind::Timeout | HttpErrorKind::Connect)
+        )
+    }) {
+        return if config.proxy_mode == ProxyMode::Direct {
+            Some(
+                "A conexão direta falhou ou expirou. Tente mudar o Proxy para 'Automático do sistema' ou 'Manual'."
+                    .to_owned(),
+            )
+        } else {
+            Some(
+                "Não foi possível alcançar os servidores através da rede atual. Confira o endereço do proxy/PAC ou tente forçar HTTP/1.1 nas opções avançadas."
+                    .to_owned(),
+            )
+        };
+    }
+    if items
+        .iter()
+        .any(|i| i.error_kind == Some(HttpErrorKind::Dns))
+    {
+        return Some(
+            "Falha de DNS. Em redes corporativas fechadas sem DNS externo, configure o endereço do proxy manualmente."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn parse_windows_proxy_server_formats() {
+        assert_eq!(
+            parse_windows_proxy_server("proxy.corp:8080", "https").as_deref(),
+            Some("http://proxy.corp:8080")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=p1:8080;https=p2:8443", "https").as_deref(),
+            Some("http://p2:8443")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=p1:8080;https=p2:8443", "http").as_deref(),
+            Some("http://p1:8080")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks=127.0.0.1:1080", "https").as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        assert_eq!(parse_windows_proxy_server("   ", "https"), None);
+    }
+
+    #[test]
+    fn normalize_and_loopback_helpers() {
+        assert_eq!(normalize_proxy_url("proxy:3128"), "http://proxy:3128");
+        assert_eq!(
+            normalize_proxy_url("socks5://127.0.0.1:1080"),
+            "socks5://127.0.0.1:1080"
+        );
+        assert!(is_loopback_url("http://127.0.0.1:1234/tile.png"));
+        assert!(is_loopback_url("https://localhost:8443/wms"));
+        assert!(is_loopback_url("http://[::1]:8080/"));
+        assert!(!is_loopback_url("https://services.arcgisonline.com/"));
+    }
+
+    #[test]
+    fn network_config_serde_backwards_compatible() {
+        let cfg: NetworkConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg, NetworkConfig::default());
+        assert_eq!(cfg.backend, HttpBackend::Auto);
+        assert_eq!(cfg.proxy_mode, ProxyMode::System);
+        assert_eq!(cfg.timeout_secs, 20);
+    }
+
+    #[test]
+    fn build_client_variants_and_invalid_ca_error() {
+        for mode in [ProxyMode::Direct, ProxyMode::System] {
+            let cfg = NetworkConfig {
+                proxy_mode: mode,
+                force_http1: true,
+                accept_invalid_certs: true,
+                user_agent: UserAgentPreset::BrowserCompat,
+                ..NetworkConfig::default()
+            };
+            assert!(HttpClient::new(&cfg).is_ok());
+        }
+
+        let manual = NetworkConfig {
+            proxy_mode: ProxyMode::Manual,
+            proxy_url: "proxy.exemplo.local:3128".to_owned(),
+            proxy_username: "user".to_owned(),
+            proxy_password: "secret".to_owned(),
+            no_proxy: "localhost,127.0.0.1".to_owned(),
+            ..NetworkConfig::default()
+        };
+        assert!(HttpClient::new(&manual).is_ok());
+
+        let bad_ca = NetworkConfig {
+            custom_ca_cert_path: Some(PathBuf::from("C:/caminho_inexistente/ca_corp.pem")),
+            ..NetworkConfig::default()
+        };
+        assert!(HttpClient::new(&bad_ca).is_err());
+    }
+
+    #[test]
+    fn http_client_fetches_200_304_and_classifies_407() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            for idx in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                match idx {
+                    0 => {
+                        let body = b"TILE-PNG";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nETag: \"abc\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(body);
+                    }
+                    1 => {
+                        let resp = "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    _ => {
+                        let resp = "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+            }
+        });
+
+        let client = HttpClient::new(&NetworkConfig {
+            proxy_mode: ProxyMode::Direct,
+            ..NetworkConfig::default()
+        })
+        .unwrap();
+        let url = format!("http://{addr}/0/0/0.png");
+
+        let ok = client.get_blocking(&url, None).unwrap();
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.etag.as_deref(), Some("\"abc\""));
+        assert_eq!(ok.body, b"TILE-PNG");
+
+        let not_mod = client.get_blocking(&url, Some("\"abc\"")).unwrap();
+        assert_eq!(not_mod.status, 304);
+
+        let err = client.get_blocking(&url, None).unwrap_err();
+        assert_eq!(err.kind, HttpErrorKind::ProxyAuth);
+
+        server.join().unwrap();
+    }
+}

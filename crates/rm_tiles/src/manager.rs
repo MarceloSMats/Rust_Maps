@@ -5,6 +5,7 @@ use crate::geocode::{
     GeocodeProvider, GeocodeResult, build_geocode_url, geocode_cache_key, parse_nominatim_response,
     parse_photon_response,
 };
+use crate::http::{HttpClient, NetworkConfig};
 use crate::metadata::{
     ImageryMetadata, build_esri_metadata_query_url, metadata_cache_key,
     parse_esri_metadata_response,
@@ -15,7 +16,6 @@ use crate::wayback::{
     parse_tilemap_response, parse_wayback_config,
 };
 use crossbeam_channel::{Receiver, Sender, select};
-use reqwest::header::{ETAG, IF_NONE_MATCH};
 use rm_crs::TileCoord;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -55,6 +55,8 @@ pub enum TileEvent {
     StatusChanged {
         mode: ConnectivityMode,
         stats: CacheStats,
+        last_error: Option<String>,
+        active_backend: Option<String>,
     },
     ImageryMetadataReady {
         cache_key: String,
@@ -77,11 +79,12 @@ pub enum TileEvent {
 }
 
 /// Configuração inicial do `TileManager`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ManagerConfig {
     pub cache_path: Option<PathBuf>,
     pub max_cache_bytes: u64,
     pub manual_offline: bool,
+    pub network: NetworkConfig,
 }
 
 type TileKey = (String, TileCoord);
@@ -90,6 +93,7 @@ enum ManagerCmd {
     RequestTiles(Vec<(TileSource, TileCoord)>),
     SetManualOffline(bool),
     RetryOnline,
+    UpdateNetworkConfig(NetworkConfig),
     SetMaxCacheBytes(u64),
     ClearCache,
     QueryImageryMetadata {
@@ -115,10 +119,16 @@ enum ManagerCmd {
 }
 
 enum FetchOutcome {
-    Downloaded { data: Vec<u8>, etag: Option<String> },
-    NotModified,
+    Downloaded {
+        data: Vec<u8>,
+        etag: Option<String>,
+        backend: &'static str,
+    },
+    NotModified {
+        backend: &'static str,
+    },
     HttpFailure,
-    NetworkFailure,
+    NetworkFailure(String),
 }
 
 struct FetchResult {
@@ -173,10 +183,6 @@ impl TileManager {
         config: &ManagerConfig,
         wakeup: Option<WakeupCallback>,
     ) -> Result<Self, CacheError> {
-        // `ring` evita dependência de CMake/NASM do `aws-lc-rs` no Windows.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let cache = match &config.cache_path {
             Some(path) => TileCache::open(path)?,
             None => TileCache::open_in_memory()?,
@@ -189,15 +195,9 @@ impl TileManager {
             .build()
             .map_err(CacheError::Io)?;
 
-        let client = reqwest::Client::builder()
-            .user_agent(concat!(
-                "RustMaps/",
-                env!("CARGO_PKG_VERSION"),
-                " (Desktop GIS)"
-            ))
-            .timeout(Duration::from_secs(10))
-            .build()
+        let client = HttpClient::new(&config.network)
             .map_err(|err| CacheError::Io(std::io::Error::other(err)))?;
+        let active_backend = Some(client.active_backend_label().to_owned());
 
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
@@ -213,6 +213,8 @@ impl TileManager {
                     manual_offline,
                     consecutive_net_failures: 0,
                     auto_offline_until: None,
+                    last_error: None,
+                    active_backend,
                     in_flight: HashSet::new(),
                     revalidated: HashSet::new(),
                     last_geocode_at: None,
@@ -249,6 +251,11 @@ impl TileManager {
     /// Tenta sair do modo offline automático imediatamente.
     pub fn retry_online(&self) {
         let _ = self.cmd_tx.send(ManagerCmd::RetryOnline);
+    }
+
+    /// Atualiza as configurações de rede (proxy/TLS/motor HTTP) em tempo real.
+    pub fn update_network_config(&self, config: NetworkConfig) {
+        let _ = self.cmd_tx.send(ManagerCmd::UpdateNetworkConfig(config));
     }
 
     /// Atualiza o limite máximo de tamanho do cache em bytes.
@@ -351,11 +358,13 @@ struct WorkerState {
     manual_offline: bool,
     consecutive_net_failures: u32,
     auto_offline_until: Option<Instant>,
+    last_error: Option<String>,
+    active_backend: Option<String>,
     in_flight: HashSet<TileKey>,
     revalidated: HashSet<TileKey>,
     last_geocode_at: Option<Instant>,
     runtime: tokio::runtime::Runtime,
-    client: reqwest::Client,
+    client: HttpClient,
     semaphore: Arc<Semaphore>,
     event_tx: Sender<TileEvent>,
     wakeup: Option<WakeupCallback>,
@@ -379,12 +388,31 @@ impl WorkerState {
                             if !offline {
                                 self.consecutive_net_failures = 0;
                                 self.auto_offline_until = None;
+                                self.last_error = None;
                             }
                             self.emit_status();
                         }
                         Ok(ManagerCmd::RetryOnline) => {
                             self.consecutive_net_failures = 0;
                             self.auto_offline_until = None;
+                            self.last_error = None;
+                            self.emit_status();
+                        }
+                        Ok(ManagerCmd::UpdateNetworkConfig(cfg)) => {
+                            match HttpClient::new(&cfg) {
+                                Ok(new_client) => {
+                                    self.active_backend =
+                                        Some(new_client.active_backend_label().to_owned());
+                                    self.client = new_client;
+                                    self.consecutive_net_failures = 0;
+                                    self.auto_offline_until = None;
+                                    self.last_error = None;
+                                }
+                                Err(err) => {
+                                    tracing::warn!("Falha ao aplicar configuração de rede: {err}");
+                                    self.last_error = Some(err);
+                                }
+                            }
                             self.emit_status();
                         }
                         Ok(ManagerCmd::SetMaxCacheBytes(max_bytes)) => {
@@ -556,8 +584,18 @@ impl WorkerState {
         let now = unix_now_secs();
 
         match result.outcome {
-            FetchOutcome::Downloaded { data, etag } => {
-                self.record_network_success();
+            FetchOutcome::Downloaded {
+                data,
+                etag,
+                backend,
+            } => {
+                let backend_changed = self.active_backend.as_deref() != Some(backend);
+                self.active_backend = Some(backend.to_owned());
+                self.last_error = None;
+                let emitted = self.record_network_success();
+                if backend_changed && !emitted {
+                    self.emit_status();
+                }
                 Self::spawn_decode(
                     result.key,
                     false,
@@ -567,23 +605,34 @@ impl WorkerState {
                     decode_tx.clone(),
                 );
             }
-            FetchOutcome::NotModified => {
+            FetchOutcome::NotModified { backend } => {
                 self.in_flight.remove(&result.key);
-                self.record_network_success();
+                let backend_changed = self.active_backend.as_deref() != Some(backend);
+                self.active_backend = Some(backend.to_owned());
+                self.last_error = None;
+                let emitted = self.record_network_success();
+                if backend_changed && !emitted {
+                    self.emit_status();
+                }
                 let _ = self.cache.touch(&result.key.0, result.key.1, now);
             }
             FetchOutcome::HttpFailure => {
                 self.in_flight.remove(&result.key);
                 // Erro HTTP (ex.: 404 em oceano) indica servidor acessível, mas tile ausente.
-                self.record_network_success();
+                let _ = self.record_network_success();
                 self.send_event(TileEvent::TileUnavailable {
                     source_id: result.key.0,
                     coord: result.key.1,
                 });
             }
-            FetchOutcome::NetworkFailure => {
+            FetchOutcome::NetworkFailure(msg) => {
                 self.in_flight.remove(&result.key);
-                self.record_network_failure();
+                let err_changed = self.last_error.as_deref() != Some(msg.as_str());
+                self.last_error = Some(msg);
+                let emitted = self.record_network_failure();
+                if err_changed && !emitted {
+                    self.emit_status();
+                }
                 self.send_event(TileEvent::TileUnavailable {
                     source_id: result.key.0,
                     coord: result.key.1,
@@ -701,12 +750,11 @@ impl WorkerState {
         let tx = aux_tx.clone();
 
         self.runtime.spawn(async move {
-            let metadata = match client.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => resp
-                    .text()
-                    .await
-                    .ok()
-                    .and_then(|body| parse_esri_metadata_response(&source_owned, &body, zoom)),
+            let metadata = match client.get(&url, None).await {
+                Ok(resp) if (200..300).contains(&resp.status) => {
+                    let body = String::from_utf8_lossy(&resp.body);
+                    parse_esri_metadata_response(&source_owned, &body, zoom)
+                }
                 _ => None,
             };
             let _ = tx.send(AuxFetchResult::Metadata {
@@ -741,17 +789,17 @@ impl WorkerState {
         let client = self.client.clone();
         let tx = aux_tx.clone();
         self.runtime.spawn(async move {
-            let res = match client.get(WAYBACK_CONFIG_URL).send().await {
-                Ok(resp) if resp.status().is_success() => match resp.text().await {
-                    Ok(body) => match parse_wayback_config(&body) {
+            let res = match client.get(WAYBACK_CONFIG_URL, None).await {
+                Ok(resp) if (200..300).contains(&resp.status) => {
+                    let body = String::from_utf8_lossy(&resp.body).into_owned();
+                    match parse_wayback_config(&body) {
                         Ok(list) => (Some(body), Ok(list)),
                         Err(err) => (None, Err(err)),
-                    },
-                    Err(e) => (None, Err(format!("Falha ao ler waybackconfig.json: {e}"))),
-                },
+                    }
+                }
                 Ok(resp) => (
                     None,
-                    Err(format!("Servidor Wayback retornou HTTP {}", resp.status())),
+                    Err(format!("Servidor Wayback retornou HTTP {}", resp.status)),
                 ),
                 Err(e) => (None, Err(format!("Falha de rede ao buscar Wayback: {e}"))),
             };
@@ -807,16 +855,14 @@ impl WorkerState {
                     "{WAYBACK_TILEMAP_BASE}/{rel}/{}/{}/{}",
                     coord.z, coord.y, coord.x
                 );
-                let Ok(resp) = client.get(&url).send().await else {
+                let Ok(resp) = client.get(&url, None).await else {
                     break;
                 };
-                if !resp.status().is_success() {
+                if !(200..300).contains(&resp.status) {
                     idx += 1;
                     continue;
                 }
-                let Ok(body) = resp.text().await else {
-                    break;
-                };
+                let body = String::from_utf8_lossy(&resp.body);
                 let (present, prev) = parse_tilemap_response(&body);
                 if present {
                     changed.push(rel);
@@ -977,18 +1023,19 @@ impl WorkerState {
         }
     }
 
-    fn record_network_success(&mut self) {
+    fn record_network_success(&mut self) -> bool {
         let changed = self.consecutive_net_failures > 0 || self.auto_offline_until.is_some();
         self.consecutive_net_failures = 0;
         self.auto_offline_until = None;
         if changed {
             self.emit_status();
         }
+        changed
     }
 
-    fn record_network_failure(&mut self) {
+    fn record_network_failure(&mut self) -> bool {
         if self.manual_offline {
-            return;
+            return false;
         }
         self.consecutive_net_failures = self.consecutive_net_failures.saturating_add(1);
         if self.consecutive_net_failures >= AUTO_OFFLINE_THRESHOLD
@@ -996,13 +1043,17 @@ impl WorkerState {
         {
             self.auto_offline_until = Some(Instant::now() + AUTO_OFFLINE_COOLDOWN);
             self.emit_status();
+            return true;
         }
+        false
     }
 
     fn emit_status(&self) {
         self.send_event(TileEvent::StatusChanged {
             mode: self.mode(),
             stats: self.cache.stats(),
+            last_error: self.last_error.clone(),
+            active_backend: self.active_backend.clone(),
         });
     }
 
@@ -1016,61 +1067,53 @@ impl WorkerState {
 }
 
 async fn fetch_geocode(
-    client: &reqwest::Client,
+    client: &HttpClient,
     url: &str,
     provider: GeocodeProvider,
 ) -> Result<Vec<GeocodeResult>, String> {
     let resp = client
-        .get(url)
-        .send()
+        .get(url, None)
         .await
         .map_err(|e| format!("Falha de rede na geocodificação: {e}"))?;
-    if !resp.status().is_success() {
+    if !(200..300).contains(&resp.status) {
         return Err(format!(
             "Servidor de geocodificação retornou HTTP {}",
-            resp.status()
+            resp.status
         ));
     }
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("Falha ao ler resposta de geocodificação: {e}"))?;
+    let body = String::from_utf8_lossy(&resp.body);
     match provider {
         GeocodeProvider::Nominatim => parse_nominatim_response(&body),
         GeocodeProvider::Photon => parse_photon_response(&body),
     }
 }
 
-async fn fetch_once(client: &reqwest::Client, url: &str, etag: Option<&str>) -> FetchOutcome {
-    let mut req = client.get(url);
-    if let Some(tag) = etag {
-        req = req.header(IF_NONE_MATCH, tag);
-    }
-
-    let Ok(resp) = req.send().await else {
-        return FetchOutcome::NetworkFailure;
-    };
-
-    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
-        return FetchOutcome::NotModified;
-    }
-
-    if !resp.status().is_success() {
-        return FetchOutcome::HttpFailure;
-    }
-
-    let resp_etag = resp
-        .headers()
-        .get(ETAG)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-
-    match resp.bytes().await {
-        Ok(bytes) => FetchOutcome::Downloaded {
-            data: bytes.to_vec(),
-            etag: resp_etag,
-        },
-        Err(_) => FetchOutcome::NetworkFailure,
+async fn fetch_once(client: &HttpClient, url: &str, etag: Option<&str>) -> FetchOutcome {
+    match client.get(url, etag).await {
+        Ok(resp) => {
+            if resp.status == 304 {
+                FetchOutcome::NotModified {
+                    backend: resp.backend_used,
+                }
+            } else if (200..300).contains(&resp.status) {
+                FetchOutcome::Downloaded {
+                    data: resp.body,
+                    etag: resp.etag,
+                    backend: resp.backend_used,
+                }
+            } else if resp.status == 403 {
+                tracing::warn!("Acesso HTTP 403 ao buscar {url}");
+                FetchOutcome::NetworkFailure(
+                    "Acesso bloqueado pelo proxy/firewall (HTTP 403). Verifique User-Agent compatível ou políticas da rede.".to_owned(),
+                )
+            } else {
+                FetchOutcome::HttpFailure
+            }
+        }
+        Err(err) => {
+            tracing::warn!("Falha HTTP ao buscar {url}: {err}");
+            FetchOutcome::NetworkFailure(err.message)
+        }
     }
 }
 
@@ -1275,6 +1318,7 @@ mod tests {
                     cache_path: Some(db_path.clone()),
                     max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
                     manual_offline: false,
+                    ..Default::default()
                 },
                 None,
             )
@@ -1293,6 +1337,7 @@ mod tests {
                     cache_path: Some(db_path.clone()),
                     max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
                     manual_offline: false,
+                    ..Default::default()
                 },
                 None,
             )
@@ -1318,6 +1363,7 @@ mod tests {
                     cache_path: Some(db_path),
                     max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
                     manual_offline: true,
+                    ..Default::default()
                 },
                 None,
             )
@@ -1378,6 +1424,7 @@ mod tests {
                     cache_path: Some(db_path.clone()),
                     max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
                     manual_offline: false,
+                    ..Default::default()
                 },
                 None,
             )
@@ -1483,6 +1530,7 @@ mod tests {
                     cache_path: Some(db_path.clone()),
                     max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
                     manual_offline: false,
+                    ..Default::default()
                 },
                 None,
             )
@@ -1507,6 +1555,7 @@ mod tests {
                     cache_path: Some(db_path),
                     max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
                     manual_offline: true,
+                    ..Default::default()
                 },
                 None,
             )
@@ -1621,6 +1670,7 @@ mod tests {
                     cache_path: Some(db_path.clone()),
                     max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
                     manual_offline: false,
+                    ..Default::default()
                 },
                 None,
             )

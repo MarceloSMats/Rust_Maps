@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod geocode;
+pub mod http;
 pub mod manager;
 pub mod metadata;
 pub mod ogc;
@@ -10,11 +11,19 @@ pub mod source;
 pub mod terrarium;
 pub mod wayback;
 pub mod wfs;
+#[cfg(windows)]
+mod winhttp;
 
 pub use cache::{CacheError, CacheStats, DEFAULT_MAX_CACHE_BYTES, TileCache};
 pub use geocode::{
     GeocodeProvider, GeocodeResult, build_geocode_url, geocode_cache_key, parse_nominatim_response,
     parse_photon_response, percent_encode_query,
+};
+pub use http::{
+    ConnectivityCheckItem, ConnectivityReport, HttpBackend, HttpClient, HttpError, HttpErrorKind,
+    HttpResponse, NetworkConfig, ProxyMode, UserAgentPreset, detect_system_proxy_summary,
+    global_network_config, global_network_config_version, run_connectivity_diagnostics,
+    set_global_network_config,
 };
 pub use manager::{
     ConnectivityMode, ManagerConfig, TileEvent, TileManager, WakeupCallback,

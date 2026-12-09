@@ -48,8 +48,10 @@ use rm_render::{
 };
 use rm_store::{PlacesStore, default_places_db_path};
 use rm_tiles::{
-    BasemapCatalog, CacheStats, ConnectivityMode, ESRI_WORLD_IMAGERY_METADATA_URL, ImageryMetadata,
-    ManagerConfig, SourceCategory, TileEvent, TileManager, TileSource, paths,
+    BasemapCatalog, CacheStats, ConnectivityMode, ConnectivityReport,
+    ESRI_WORLD_IMAGERY_METADATA_URL, HttpBackend, ImageryMetadata, ManagerConfig, ProxyMode,
+    SourceCategory, TileEvent, TileManager, TileSource, UserAgentPreset,
+    detect_system_proxy_summary, paths, run_connectivity_diagnostics, set_global_network_config,
     static_metadata_for_source,
 };
 use serde::{Deserialize, Serialize};
@@ -189,6 +191,12 @@ pub struct RustMapsApp {
     last_meta_sample: Option<(String, i32, i32, u8)>,
     meta_sample_changed_at: Option<Instant>,
     last_meta_queried_key: Option<(String, i32, i32, u8)>,
+    last_network_error: Option<String>,
+    active_http_backend: Option<String>,
+    system_proxy_summary: String,
+    network_test_rx: Option<Receiver<ConnectivityReport>>,
+    network_test_report: Option<ConnectivityReport>,
+    network_dirty: bool,
 }
 
 impl RustMapsApp {
@@ -224,6 +232,7 @@ impl RustMapsApp {
             persisted.settings.active_basemap_id = Some("esri-world-imagery".to_owned());
         }
 
+        set_global_network_config(persisted.settings.network.clone());
         let (tile_manager, raster_engine) =
             spawn_tile_and_raster_engines(&cc.egui_ctx, &persisted.settings);
 
@@ -288,6 +297,12 @@ impl RustMapsApp {
             last_meta_sample: None,
             meta_sample_changed_at: None,
             last_meta_queried_key: None,
+            last_network_error: None,
+            active_http_backend: None,
+            system_proxy_summary: detect_system_proxy_summary(),
+            network_test_rx: None,
+            network_test_report: None,
+            network_dirty: false,
         };
         app.sync_overlays_with_catalog();
         app.reload_persisted_rasters();
@@ -354,6 +369,12 @@ impl RustMapsApp {
             last_meta_sample: None,
             meta_sample_changed_at: None,
             last_meta_queried_key: None,
+            last_network_error: None,
+            active_http_backend: None,
+            system_proxy_summary: String::new(),
+            network_test_rx: None,
+            network_test_report: None,
+            network_dirty: false,
         }
     }
 
@@ -1100,6 +1121,12 @@ impl RustMapsApp {
 
     #[allow(clippy::too_many_lines)]
     fn drain_tile_events(&mut self) {
+        if let Some(rx) = &self.network_test_rx
+            && let Ok(report) = rx.try_recv()
+        {
+            self.network_test_report = Some(report);
+            self.network_test_rx = None;
+        }
         let Some(events) = self.tile_manager.as_ref().map(TileManager::drain_events) else {
             return;
         };
@@ -1176,11 +1203,20 @@ impl RustMapsApp {
                         }
                     }
                 }
-                TileEvent::StatusChanged { mode, stats } => {
+                TileEvent::StatusChanged {
+                    mode,
+                    stats,
+                    last_error,
+                    active_backend,
+                } => {
                     let recovered = self.connectivity != ConnectivityMode::Online
                         && mode == ConnectivityMode::Online;
                     self.connectivity = mode;
                     self.cache_stats = stats;
+                    self.last_network_error = last_error;
+                    if active_backend.is_some() {
+                        self.active_http_backend = active_backend;
+                    }
                     if recovered {
                         self.clear_unavailable_tiles();
                     }
@@ -2217,7 +2253,7 @@ impl RustMapsApp {
     }
 
     fn draw_connectivity_indicator(&mut self, ui: &mut egui::Ui, palette: &Palette) {
-        let (icon, label, color, tooltip) = match self.connectivity {
+        let (icon, label, color, base_tip) = match self.connectivity {
             ConnectivityMode::Online => (
                 icons::WIFI_HIGH,
                 strings::STATUS_ONLINE,
@@ -2238,6 +2274,18 @@ impl RustMapsApp {
             ),
         };
 
+        let mut tip_parts = vec![base_tip.to_owned()];
+        if let Some(backend) = &self.active_http_backend {
+            tip_parts.push(format!(
+                "{}: {backend}",
+                strings::SETTINGS_NET_ACTIVE_BACKEND
+            ));
+        }
+        if let Some(err) = &self.last_network_error {
+            tip_parts.push(format!("{}: {err}", strings::SETTINGS_NET_LAST_ERR));
+        }
+        let tooltip = tip_parts.join("\n");
+
         let resp = ui
             .add(
                 egui::Button::new(
@@ -2255,11 +2303,26 @@ impl RustMapsApp {
                 ConnectivityMode::ManualOffline => self.set_manual_offline(false),
                 ConnectivityMode::AutoOffline => {
                     self.clear_unavailable_tiles();
+                    self.last_network_error = None;
                     if let Some(mgr) = &self.tile_manager {
                         mgr.retry_online();
                     }
                 }
             }
+        }
+
+        if (self.connectivity == ConnectivityMode::AutoOffline || self.last_network_error.is_some())
+            && ui
+                .add(
+                    egui::Button::new(RichText::new(icons::GEAR).small().color(color)).frame(false),
+                )
+                .on_hover_text(strings::SETTINGS_NET_OPEN_HINT)
+                .clicked()
+        {
+            if self.system_proxy_summary.is_empty() {
+                self.system_proxy_summary = detect_system_proxy_summary();
+            }
+            self.show_settings_window = true;
         }
     }
 
@@ -2856,22 +2919,30 @@ impl RustMapsApp {
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
-            .default_width(360.0)
+            .default_width(480.0)
             .show(ctx, |ui| {
-                theme_changed |= self.draw_settings_appearance(ui);
+                egui::ScrollArea::vertical()
+                    .max_height(560.0)
+                    .show(ui, |ui| {
+                        theme_changed |= self.draw_settings_appearance(ui);
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        self.draw_settings_coords(ui);
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        self.draw_settings_units(ui);
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        self.draw_settings_cache(ui);
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        self.draw_settings_network(ui, ctx);
+                    });
                 ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                self.draw_settings_coords(ui);
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                self.draw_settings_units(ui);
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                self.draw_settings_cache(ui);
-                ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button(strings::CLOSE).clicked() {
                         ui.close_kind(egui::UiKind::Window);
@@ -3031,6 +3102,356 @@ impl RustMapsApp {
                 .small()
                 .weak(),
         );
+    }
+
+    fn draw_settings_network(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.system_proxy_summary.is_empty() {
+            self.system_proxy_summary = detect_system_proxy_summary();
+        }
+        ui.label(RichText::new(strings::SETTINGS_NETWORK).strong());
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!("{}:", strings::SETTINGS_NET_DETECTED))
+                    .small()
+                    .weak(),
+            );
+            ui.label(RichText::new(&self.system_proxy_summary).small());
+            if ui
+                .small_button(format!(
+                    "{} {}",
+                    icons::ARROWS_CLOCKWISE,
+                    strings::SETTINGS_NET_REFRESH_DETECT
+                ))
+                .clicked()
+            {
+                self.system_proxy_summary = detect_system_proxy_summary();
+            }
+        });
+        if let Some(backend) = &self.active_http_backend {
+            ui.label(
+                RichText::new(format!(
+                    "{}: {backend}",
+                    strings::SETTINGS_NET_ACTIVE_BACKEND
+                ))
+                .small()
+                .weak(),
+            );
+        }
+        ui.add_space(4.0);
+
+        let mut changed = false;
+        egui::Grid::new("settings_network_grid")
+            .num_columns(2)
+            .spacing(vec2(16.0, 8.0))
+            .show(ui, |ui| {
+                changed |= self.draw_network_backend_and_proxy_rows(ui);
+                changed |= self.draw_network_ca_row(ui);
+            });
+
+        changed |= self.draw_network_advanced_section(ui);
+        if changed {
+            self.network_dirty = true;
+        }
+
+        if let Some(err) = &self.last_network_error {
+            ui.add_space(4.0);
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!(
+                    "{} {}: {err}",
+                    icons::WARNING,
+                    strings::SETTINGS_NET_LAST_ERR
+                ),
+            );
+        }
+
+        if self.network_dirty {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(strings::SETTINGS_NET_UNSAVED_HINT)
+                    .small()
+                    .color(ui.visuals().warn_fg_color),
+            );
+        }
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button(strings::SETTINGS_NET_APPLY).clicked() {
+                self.apply_network_settings();
+            }
+            let testing = self.network_test_rx.is_some();
+            if ui
+                .add_enabled(!testing, egui::Button::new(strings::SETTINGS_NET_TEST))
+                .clicked()
+            {
+                self.start_connectivity_test(ctx);
+            }
+            if testing {
+                ui.spinner();
+                ui.label(RichText::new(strings::SETTINGS_NET_TESTING).small().weak());
+            }
+        });
+
+        self.draw_settings_network_diagnostic(ui);
+    }
+
+    fn draw_network_backend_and_proxy_rows(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+
+        ui.label(strings::SETTINGS_NET_BACKEND);
+        ComboBox::from_id_salt("net_backend_combo")
+            .selected_text(http_backend_label(self.settings.network.backend))
+            .show_ui(ui, |ui| {
+                for backend in HttpBackend::ALL {
+                    if !cfg!(windows) && backend == HttpBackend::WinHttp {
+                        continue;
+                    }
+                    changed |= ui
+                        .selectable_value(
+                            &mut self.settings.network.backend,
+                            backend,
+                            http_backend_label(backend),
+                        )
+                        .changed();
+                }
+            });
+        ui.end_row();
+
+        ui.label(strings::SETTINGS_NET_PROXY_MODE);
+        ComboBox::from_id_salt("net_proxy_mode_combo")
+            .selected_text(proxy_mode_label(self.settings.network.proxy_mode))
+            .show_ui(ui, |ui| {
+                for mode in ProxyMode::ALL {
+                    changed |= ui
+                        .selectable_value(
+                            &mut self.settings.network.proxy_mode,
+                            mode,
+                            proxy_mode_label(mode),
+                        )
+                        .changed();
+                }
+            });
+        ui.end_row();
+
+        if self.settings.network.proxy_mode == ProxyMode::Manual {
+            ui.label(strings::SETTINGS_NET_PROXY_URL);
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.settings.network.proxy_url)
+                        .desired_width(240.0)
+                        .hint_text(strings::SETTINGS_NET_PROXY_URL_HINT),
+                )
+                .changed();
+            ui.end_row();
+
+            ui.label(strings::SETTINGS_NET_PROXY_USER);
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.settings.network.proxy_username)
+                        .desired_width(240.0),
+                )
+                .changed();
+            ui.end_row();
+
+            ui.label(strings::SETTINGS_NET_PROXY_PASS);
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.settings.network.proxy_password)
+                        .password(true)
+                        .desired_width(240.0),
+                )
+                .changed();
+            ui.end_row();
+
+            ui.label(strings::SETTINGS_NET_NO_PROXY);
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.settings.network.no_proxy)
+                        .desired_width(240.0)
+                        .hint_text(strings::SETTINGS_NET_NO_PROXY_HINT),
+                )
+                .changed();
+            ui.end_row();
+        }
+        changed
+    }
+
+    fn draw_network_ca_row(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.label(strings::SETTINGS_NET_CA_CERT);
+        ui.horizontal(|ui| {
+            let display = self
+                .settings
+                .network
+                .custom_ca_cert_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map_or_else(
+                    || strings::SETTINGS_NET_CA_NONE.to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+            let mut label_resp = ui.label(RichText::new(display).small());
+            if let Some(full_path) = &self.settings.network.custom_ca_cert_path {
+                label_resp = label_resp.on_hover_text(full_path.display().to_string());
+            }
+            let _ = label_resp;
+            if ui
+                .button(format!(
+                    "{} {}",
+                    icons::FOLDER_OPEN,
+                    strings::SETTINGS_NET_CA_SELECT
+                ))
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Certificados CA", &["pem", "crt", "cer", "der"])
+                    .pick_file()
+            {
+                self.settings.network.custom_ca_cert_path = Some(path);
+                changed = true;
+            }
+            if self.settings.network.custom_ca_cert_path.is_some()
+                && ui.button(strings::SETTINGS_NET_CA_CLEAR).clicked()
+            {
+                self.settings.network.custom_ca_cert_path = None;
+                changed = true;
+            }
+        });
+        ui.end_row();
+        changed
+    }
+
+    fn draw_network_advanced_section(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(strings::SETTINGS_NET_ADVANCED)
+            .id_salt("settings_network_advanced")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Grid::new("settings_network_adv_grid")
+                    .num_columns(2)
+                    .spacing(vec2(16.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.label(strings::SETTINGS_NET_TIMEOUT);
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.settings.network.timeout_secs)
+                                    .range(5..=120)
+                                    .speed(1)
+                                    .suffix(" s"),
+                            )
+                            .changed();
+                        ui.end_row();
+
+                        ui.label(strings::SETTINGS_NET_USER_AGENT);
+                        ComboBox::from_id_salt("net_ua_combo")
+                            .selected_text(user_agent_label(self.settings.network.user_agent))
+                            .show_ui(ui, |ui| {
+                                for ua in UserAgentPreset::ALL {
+                                    changed |= ui
+                                        .selectable_value(
+                                            &mut self.settings.network.user_agent,
+                                            ua,
+                                            user_agent_label(ua),
+                                        )
+                                        .changed();
+                                }
+                            });
+                        ui.end_row();
+                    });
+
+                changed |= ui
+                    .checkbox(
+                        &mut self.settings.network.force_http1,
+                        strings::SETTINGS_NET_FORCE_HTTP1,
+                    )
+                    .changed();
+                changed |= ui
+                    .checkbox(
+                        &mut self.settings.network.accept_invalid_certs,
+                        strings::SETTINGS_NET_IGNORE_TLS,
+                    )
+                    .changed();
+                if self.settings.network.accept_invalid_certs {
+                    ui.label(
+                        RichText::new(strings::SETTINGS_NET_IGNORE_TLS_WARN)
+                            .small()
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                }
+            });
+        changed
+    }
+
+    fn draw_settings_network_diagnostic(&self, ui: &mut egui::Ui) {
+        let Some(report) = &self.network_test_report else {
+            return;
+        };
+        ui.add_space(6.0);
+        Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                for item in &report.items {
+                    let (icon, color) = if item.ok {
+                        (icons::WIFI_HIGH, ui.visuals().hyperlink_color)
+                    } else {
+                        (icons::X, ui.visuals().error_fg_color)
+                    };
+                    let backend_tag = item
+                        .backend
+                        .as_deref()
+                        .map_or_else(String::new, |b| format!(" [{b}]"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{icon} {} — {} ({} ms){backend_tag}",
+                                item.name, item.detail, item.latency_ms
+                            ))
+                            .small()
+                            .color(color),
+                        );
+                    });
+                }
+                if let Some(suggestion) = &report.suggestion {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(suggestion).small().weak());
+                }
+            });
+    }
+
+    fn apply_network_settings(&mut self) {
+        set_global_network_config(self.settings.network.clone());
+        self.last_network_error = None;
+        self.network_dirty = false;
+        self.tile_states.clear();
+        if self.connectivity == ConnectivityMode::AutoOffline {
+            self.connectivity = ConnectivityMode::Online;
+        }
+        if let Some(mgr) = &self.tile_manager {
+            mgr.update_network_config(self.settings.network.clone());
+        }
+    }
+
+    fn start_connectivity_test(&mut self, ctx: &egui::Context) {
+        if self.network_test_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.network_test_rx = Some(rx);
+        let cfg = self.settings.network.clone();
+        let wakeup = ctx.clone();
+        std::thread::Builder::new()
+            .name("rm-net-diag".to_owned())
+            .spawn(move || {
+                let report = run_connectivity_diagnostics(&cfg);
+                let _ = tx.send(report);
+                wakeup.request_repaint();
+            })
+            .ok();
     }
 
     /// Coleta estimativas de memória para a janela "Sobre" e diagnóstico `--self-test`.
@@ -3700,6 +4121,29 @@ fn tile_intersects_wgs84(coord: TileCoord, bounds_wgs84: (f64, f64, f64, f64)) -
         && tile_min_lat <= r_max_lat
 }
 
+const fn http_backend_label(backend: HttpBackend) -> &'static str {
+    match backend {
+        HttpBackend::Auto => strings::SETTINGS_NET_BACKEND_AUTO,
+        HttpBackend::WinHttp => strings::SETTINGS_NET_BACKEND_WINHTTP,
+        HttpBackend::Reqwest => strings::SETTINGS_NET_BACKEND_REQWEST,
+    }
+}
+
+const fn proxy_mode_label(mode: ProxyMode) -> &'static str {
+    match mode {
+        ProxyMode::System => strings::SETTINGS_NET_PROXY_SYSTEM,
+        ProxyMode::Manual => strings::SETTINGS_NET_PROXY_MANUAL,
+        ProxyMode::Direct => strings::SETTINGS_NET_PROXY_DIRECT,
+    }
+}
+
+const fn user_agent_label(ua: UserAgentPreset) -> &'static str {
+    match ua {
+        UserAgentPreset::RustMaps => strings::SETTINGS_NET_UA_RUSTMAPS,
+        UserAgentPreset::BrowserCompat => strings::SETTINGS_NET_UA_BROWSER,
+    }
+}
+
 fn spawn_tile_and_raster_engines(
     egui_ctx: &egui::Context,
     settings: &AppSettings,
@@ -3709,6 +4153,7 @@ fn spawn_tile_and_raster_engines(
         cache_path: Some(paths::default_cache_db_path()),
         max_cache_bytes: settings.max_cache_bytes(),
         manual_offline: settings.manual_offline,
+        network: settings.network.clone(),
     };
     let tile_manager = match TileManager::spawn(
         &manager_cfg,
@@ -4554,6 +4999,45 @@ mod tests {
         let shapes_utm = run_frame(&ctx, &mut app, Vec::new());
         assert!(find_text_center(&shapes_utm, "23S").is_some());
         assert_eq!(CoordFormat::ALL.len(), 3);
+    }
+
+    #[test]
+    fn configuracoes_rede_e_diagnostico_headless() {
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        app.show_settings_window = true;
+        app.settings.network.proxy_mode = ProxyMode::Manual;
+        app.settings.network.accept_invalid_certs = true;
+        app.network_test_report = Some(ConnectivityReport {
+            system_proxy_summary: "Conexão direta".to_owned(),
+            items: vec![rm_tiles::ConnectivityCheckItem {
+                name: "Esri Satélite".to_owned(),
+                url: "https://services.arcgisonline.com/".to_owned(),
+                ok: true,
+                detail: "HTTP 200".to_owned(),
+                latency_ms: 42,
+                backend: Some("WinHTTP".to_owned()),
+                error_kind: None,
+            }],
+            suggestion: Some("Todos os provedores responderam normalmente.".to_owned()),
+        });
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut out_win = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+        out_win.textures_delta.clear();
+        assert_ne!(out_win.shapes.len(), 0);
+
+        let mut out_net = ctx.run_ui(raw, |ui| app.draw_settings_network(ui, &ctx));
+        out_net.textures_delta.clear();
+        let texts = collect_shape_texts(&out_net.shapes);
+        assert!(texts.iter().any(|t| t.contains(strings::SETTINGS_NETWORK)));
+        assert!(texts.iter().any(|t| t.contains("Esri Satélite")));
     }
 
     fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {

@@ -3484,7 +3484,7 @@ dependencies = [
 
 [[package]]
 name = "rm_app"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "crossbeam-channel",
  "eframe",
@@ -3511,7 +3511,7 @@ dependencies = [
 
 [[package]]
 name = "rm_core"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "criterion",
  "geo",
@@ -3525,7 +3525,7 @@ dependencies = [
 
 [[package]]
 name = "rm_crs"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "crs-definitions",
  "geo-types",
@@ -3536,7 +3536,7 @@ dependencies = [
 
 [[package]]
 name = "rm_export"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "geo-types",
  "image",
@@ -3549,7 +3549,7 @@ dependencies = [
 
 [[package]]
 name = "rm_geom"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "geo",
  "geo-types",
@@ -3560,7 +3560,7 @@ dependencies = [
 
 [[package]]
 name = "rm_io"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "criterion",
  "csv",
@@ -3583,7 +3583,7 @@ dependencies = [
 
 [[package]]
 name = "rm_raster"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "crossbeam-channel",
  "geo-types",
@@ -3603,7 +3603,7 @@ dependencies = [
 
 [[package]]
 name = "rm_render"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -3620,7 +3620,7 @@ dependencies = [
 
 [[package]]
 name = "rm_store"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "directories",
  "geo-types",
@@ -3633,7 +3633,7 @@ dependencies = [
 
 [[package]]
 name = "rm_tiles"
-version = "0.9.0-rc.1"
+version = "0.9.1-rc.1"
 dependencies = [
  "crossbeam-channel",
  "directories",
@@ -3650,6 +3650,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows",
 ]
 
 [[package]]

@@ -45,7 +45,7 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
-          $version = "0.9.0-rc.1"
+          $version = "0.9.1-rc.1"
           $cargoToml = Get-Content "Cargo.toml" -Raw
           if ($cargoToml -match 'version\s*=\s*"([^"]+)"') {
             $version = $Matches[1]

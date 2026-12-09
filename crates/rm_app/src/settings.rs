@@ -97,6 +97,8 @@ pub struct AppSettings {
     pub wfs_layers: Vec<rm_tiles::WfsLayerConfig>,
     #[serde(default)]
     pub network_links: Vec<PersistedNetworkLink>,
+    #[serde(default)]
+    pub network: rm_tiles::NetworkConfig,
 }
 
 impl Default for AppSettings {
@@ -116,6 +118,7 @@ impl Default for AppSettings {
             local_rasters: Vec::new(),
             wfs_layers: Vec::new(),
             network_links: Vec::new(),
+            network: rm_tiles::NetworkConfig::default(),
         }
     }
 }

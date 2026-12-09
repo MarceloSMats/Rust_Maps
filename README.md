@@ -4,12 +4,12 @@
 
 **Visualizador e editor geoespacial desktop offline-first, leve e rápido — estilo Google Earth Pro, 100% em Rust.**
 
-[![Versão](https://img.shields.io/badge/version-0.9.0--rc.1-blue.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
+[![Versão](https://img.shields.io/badge/version-0.9.1--rc.1-blue.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green.svg)](LICENSE-MIT)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/MarceloSMats/Rust_Maps/release.yml?branch=main)](https://github.com/MarceloSMats/Rust_Maps/actions)
-[![Tamanho](https://img.shields.io/badge/binary-26.2%20MB-brightgreen.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
+[![Tamanho](https://img.shields.io/badge/binary-26.39%20MB-brightgreen.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
 
 [📥 **Download Latest Release**](https://github.com/MarceloSMats/Rust_Maps/releases/latest) • [📖 **Documentação**](#-documentação) • [🐛 **Reportar Bug**](https://github.com/MarceloSMats/Rust_Maps/issues) • [💡 **Solicitar Feature**](https://github.com/MarceloSMats/Rust_Maps/issues/new?template=feature_request.md)
 
@@ -36,6 +36,7 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 | **Imagens históricas** | Linha do tempo **Esri World Imagery Wayback** para visualizar coberturas passadas |
 | **Modo offline real** | Cache `SQLite` LRU passivo (padrão 5 GB, sem expiração) com revalidação `ETag` quando online |
 | **Indicador de conectividade** | Status **Online / Offline (manual ou automático)** sempre visível na barra de status |
+| **Redes corporativas** | Motor HTTP dual (`reqwest` + `WinHTTP` nativo) com `PAC`/`WPAD`, `AD SSO`, proxy manual/SOCKS5, certificado CA e diagnóstico ao vivo |
 
 ### 📂 Meus Lugares (Persistência Unificada)
 
@@ -214,13 +215,13 @@ crates/
 
 ## 🎯 Metas de Desempenho (Invariantes)
 
-| Métrica | Meta | Atual (v0.9.0-rc.1) |
+| Métrica | Meta | Atual (v0.9.1-rc.1) |
 | --------- | ------ | --------------------- |
-| **Tamanho do binário** | < 30 MB | **26.2 MB** ✅ |
-| **RAM ociosa** (basemap aberto) | < 150 MB | **~4.6 MB (headless) / ~80 MB (GUI)** ✅ |
-| **Startup** (`--self-test` aquecido) | < 1 s | **98.6 ms** ✅ |
+| **Tamanho do binário** | < 30 MB | **26.39 MB** ✅ |
+| **RAM ociosa** (basemap aberto) | < 150 MB | **~4.67 MB (headless) / ~80 MB (GUI)** ✅ |
+| **Startup** (`--self-test` aquecido) | < 1 s | **109.2 ms** ✅ |
 | **Navegação** (100k feições) | 60 FPS | ✅ |
-| **Import SHP 100k polígonos + tesselação** | < 3 s | **243 ms** ✅ |
+| **Import SHP 100k polígonos + tesselação** | < 3 s | **236 ms** ✅ |
 
 ---
 
