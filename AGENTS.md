@@ -29,17 +29,16 @@
   - **PATCH (`X.Y.Z+1`)**: correções de bugs, ajustes internos ou melhorias incrementais.
   - **MINOR (`X.Y+1.0`)**: novas funcionalidades compatíveis com versões anteriores.
   - **MAJOR (`X+1.0.0`)**: somente quando solicitado explicitamente ou em mudanças incompatíveis.
-- Mantenha `wix/main.wxs` (`Version="X.Y.Z"`) sincronizado com a mesma versão do `Cargo.toml`.
+- Para pré-releases, use sufixo `-rc.N` em `Cargo.toml` (`X.Y.Z-rc.N`) e no fallback de `.github/workflows/release.yml` (tags `v*` contendo `-` ativam `prerelease: true` no GitHub Actions).
+- Mantenha `wix/main.wxs` (`Version="X.Y.Z"`) sempre numérico de 3 partes sincronizado com `X.Y.Z` (o MSI não aceita sufixo `-rc.N`).
+- Registre as mudanças no `CHANGELOG.md`.
 - Após atualizar `Cargo.toml`, execute `. .\activate.ps1; cargo update --workspace --offline` para sincronizar o `Cargo.lock` antes de rodar `--locked` ou `cargo build --release`.
 
 ### Portões de Qualidade e Release
-1. Incrementar e sincronizar a versão do aplicativo (`Cargo.toml`, `wix/main.wxs` e `Cargo.lock` via `cargo update --workspace --offline`).
+1. Incrementar e sincronizar a versão do aplicativo (`Cargo.toml`, `wix/main.wxs`, `CHANGELOG.md` e `Cargo.lock` via `cargo update --workspace --offline`).
 2. `. .\activate.ps1; cargo fmt --all -- --check` → 0 diferenças.
 3. `. .\activate.ps1; cargo clippy --workspace --all-targets -- -D warnings` → 0 avisos/erros.
 4. `. .\activate.ps1; cargo test --workspace` → 0 falhas.
 5. `. .\activate.ps1; cargo build --release --locked` → `target\release\rustmaps.exe` < 30 MB.
-6. Teste de inicialização (`windows_subsystem = "windows"` exige pipe para aguardar conclusão):
-   ```powershell
-   $t = Measure-Command { & ".\target\release\rustmaps.exe" --self-test | Out-Null }
-   ```
-   Esperado: `$LASTEXITCODE -eq 0` e tempo aquecido < 1000 ms (a primeira execução logo após o link pode levar > 1 s por varredura do Defender).
+6. `.\scripts\verify-release-budget.ps1 -SkipBuild` → valida `< 30 MB`, `--self-test` aquecido `< 1000 ms`, pico de RAM `< 150 MB` e `--check-budget` `< 3000 ms`.
+7. Ao preparar pré-release, release ou empacotamento final, siga a skill `.agents/skills/rustmaps-release/SKILL.md` (licenças, `README.md`, pacote portátil em `dist/` e commit/tag local sem push automático).
