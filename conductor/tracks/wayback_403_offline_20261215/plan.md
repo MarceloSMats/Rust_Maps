@@ -1,6 +1,6 @@
 # Plano de Implementação — Correção de HTTP 403 e Queda para Modo Offline nas Imagens Históricas (Esri Wayback) em Redes Corporativas
 
-## Fase 1: Fallback de `User-Agent` em `HTTP 403`, Normalização HTTPS do Wayback e Diagnóstico de Rede (`rm_tiles`)
+## Fase 1: Fallback de `User-Agent` em `HTTP 403`, Normalização HTTPS do Wayback e Diagnóstico de Rede (`rm_tiles`) [checkpoint: cbe2a3c]
 
 - [x] Task: Normalizar URLs `http://` para `https://` nas releases do Wayback (`rm_tiles/src/wayback.rs`) (4451a24)
   - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/wayback.rs` verificando que `normalize_wayback_tile_url` converte URLs com prefixo `http://` (case-insensitive) para `https://`, mantendo a substituição de `{level}/{row}/{col}` para `{z}/{y}/{x}`.
@@ -17,12 +17,12 @@
   - [x] Adicionar o endpoint **Esri Wayback (Imagens Históricas)** (`https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/0/0/0`) em `run_connectivity_diagnostics` e refinar `build_diagnostic_suggestion`.
   - [x] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles`.
 
-- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 2: Isolamento de `HTTP 403` por Fonte no `TileManager` (`rm_tiles`)
 
-- [ ] Task: Separar `HTTP 403` de `NetworkFailure` global e emitir `TileEvent::SourceAccessBlocked` (`rm_tiles/src/manager.rs`)
-  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` com servidores TCP locais cobrindo: (a) 6+ tiles consecutivos com `HTTP 403` em uma fonte (`esri-wayback-10`) **não** colocam o `TileManager` em `ConnectivityMode::AutoOffline` (permanece `Online`), emitem `TileEvent::SourceAccessBlocked { source_id, status: 403, detail }` e `TileEvent::TileUnavailable`; (b) outra fonte saudável solicitada na mesma sessão continua retornando `TileEvent::TileReady` normalmente; (c) falhas reais de transporte/conexão continuam ativando `AutoOffline` após `AUTO_OFFLINE_THRESHOLD`.
+- [~] Task: Separar `HTTP 403` de `NetworkFailure` global e emitir `TileEvent::SourceAccessBlocked` (`rm_tiles/src/manager.rs`)
+  - [~] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` com servidores TCP locais cobrindo: (a) 6+ tiles consecutivos com `HTTP 403` em uma fonte (`esri-wayback-10`) **não** colocam o `TileManager` em `ConnectivityMode::AutoOffline` (permanece `Online`), emitem `TileEvent::SourceAccessBlocked { source_id, status: 403, detail }` e `TileEvent::TileUnavailable`; (b) outra fonte saudável solicitada na mesma sessão continua retornando `TileEvent::TileReady` normalmente; (c) falhas reais de transporte/conexão continuam ativando `AutoOffline` após `AUTO_OFFLINE_THRESHOLD`.
   - [ ] Introduzir `FetchOutcome::HttpForbidden(String)` em `fetch_once` e `TileEvent::SourceAccessBlocked { source_id: String, status: u16, detail: String }` em `TileEvent` (`crates/rm_tiles/src/manager.rs`, reexportado via `rm_tiles/src/lib.rs`); atualizar `handle_fetch_result` para não incrementar `consecutive_net_failures` em `HttpForbidden`.
   - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
 
