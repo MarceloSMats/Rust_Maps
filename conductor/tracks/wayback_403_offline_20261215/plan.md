@@ -21,12 +21,12 @@
 
 ## Fase 2: Isolamento de `HTTP 403` por Fonte no `TileManager` (`rm_tiles`)
 
-- [~] Task: Separar `HTTP 403` de `NetworkFailure` global e emitir `TileEvent::SourceAccessBlocked` (`rm_tiles/src/manager.rs`)
-  - [~] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` com servidores TCP locais cobrindo: (a) 6+ tiles consecutivos com `HTTP 403` em uma fonte (`esri-wayback-10`) **não** colocam o `TileManager` em `ConnectivityMode::AutoOffline` (permanece `Online`), emitem `TileEvent::SourceAccessBlocked { source_id, status: 403, detail }` e `TileEvent::TileUnavailable`; (b) outra fonte saudável solicitada na mesma sessão continua retornando `TileEvent::TileReady` normalmente; (c) falhas reais de transporte/conexão continuam ativando `AutoOffline` após `AUTO_OFFLINE_THRESHOLD`.
-  - [ ] Introduzir `FetchOutcome::HttpForbidden(String)` em `fetch_once` e `TileEvent::SourceAccessBlocked { source_id: String, status: u16, detail: String }` em `TileEvent` (`crates/rm_tiles/src/manager.rs`, reexportado via `rm_tiles/src/lib.rs`); atualizar `handle_fetch_result` para não incrementar `consecutive_net_failures` em `HttpForbidden`.
-  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
+- [x] Task: Separar `HTTP 403` de `NetworkFailure` global e emitir `TileEvent::SourceAccessBlocked` (`rm_tiles/src/manager.rs`) (1fc63e3)
+  - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` com servidores TCP locais cobrindo: (a) 6+ tiles consecutivos com `HTTP 403` em uma fonte (`esri-wayback-10`) **não** colocam o `TileManager` em `ConnectivityMode::AutoOffline` (permanece `Online`), emitem `TileEvent::SourceAccessBlocked { source_id, status: 403, detail }` e `TileEvent::TileUnavailable`; (b) outra fonte saudável solicitada na mesma sessão continua retornando `TileEvent::TileReady` normalmente; (c) falhas reais de transporte/conexão continuam ativando `AutoOffline` após `AUTO_OFFLINE_THRESHOLD`.
+  - [x] Introduzir `FetchOutcome::HttpForbidden(String)` em `fetch_once` e `TileEvent::SourceAccessBlocked { source_id: String, status: u16, detail: String }` em `TileEvent` (`crates/rm_tiles/src/manager.rs`, reexportado via `rm_tiles/src/lib.rs`); atualizar `handle_fetch_result` para não incrementar `consecutive_net_failures` em `HttpForbidden`.
+  - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 3: Feedback na Barra Wayback (`rm_app`), Versionamento e Verificação Final
 
