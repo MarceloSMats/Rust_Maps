@@ -11,6 +11,7 @@ Todas as mudanças notáveis deste projeto são documentadas neste arquivo, segu
   - Normalização automática de URLs `http://` legadas do catálogo Wayback para `https://`.
   - Aviso dedicado na barra flutuante do Wayback para bloqueio `HTTP 403` e falhas de catálogo, com botões rápidos **Tentar novamente**, **Configurar rede** e retorno à **Imagem atual**.
   - Inclusão do endpoint **Esri Wayback (Imagens Históricas)** no diagnóstico de rede com orientação específica para bloqueio parcial `HTTP 403`.
+  - Filtro **Somente alterações locais** ativo por padrão nas Imagens Históricas, com caminhada cronológica no `tilemap`, recuo automático de zoom pai quando necessário, deduplicação por conteúdo real do tile (descartando datas sem mudança visual e placeholders), debounce ao mover/dar zoom e contador de datas distintas.
 
 ## [0.9.1-rc.1] — 2026-12-09 (Pré-release)
 
