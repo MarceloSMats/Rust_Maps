@@ -3,7 +3,7 @@
 //! Trata automaticamente proxy do sistema, scripts `.pac`/`WPAD`, autenticação `Active Directory`
 //! (`Negotiate`/`Kerberos`/`NTLM`), certificados CA corporativos e diagnóstico de conectividade.
 
-use reqwest::header::{ETAG, IF_NONE_MATCH};
+use reqwest::header::{ETAG, IF_NONE_MATCH, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::error::Error as StdError;
 use std::fmt;
@@ -436,6 +436,7 @@ fn build_reqwest_client(cfg: &NetworkConfig) -> Result<reqwest::Client, String> 
 pub struct HttpClient {
     config: NetworkConfig,
     reqwest: reqwest::Client,
+    prefer_browser_ua: Arc<AtomicBool>,
     #[cfg(windows)]
     winhttp: Option<Arc<WinHttpSession>>,
     #[cfg(windows)]
@@ -446,6 +447,9 @@ impl HttpClient {
     /// Constrói um novo `HttpClient` a partir de `config`.
     pub fn new(config: &NetworkConfig) -> Result<Self, String> {
         let reqwest = build_reqwest_client(config)?;
+        let prefer_browser_ua = Arc::new(AtomicBool::new(
+            config.user_agent == UserAgentPreset::BrowserCompat,
+        ));
 
         #[cfg(windows)]
         let (winhttp, prefer_winhttp) = init_winhttp_for_config(config)?;
@@ -453,6 +457,7 @@ impl HttpClient {
         Ok(Self {
             config: config.clone(),
             reqwest,
+            prefer_browser_ua,
             #[cfg(windows)]
             winhttp,
             #[cfg(windows)]
@@ -475,11 +480,54 @@ impl HttpClient {
         "reqwest"
     }
 
+    fn effective_user_agent_override(&self) -> Option<&'static str> {
+        if self.config.user_agent == UserAgentPreset::RustMaps
+            && self.prefer_browser_ua.load(Ordering::Relaxed)
+        {
+            Some(UserAgentPreset::BrowserCompat.as_str())
+        } else {
+            None
+        }
+    }
+
     /// Executa um `GET` assíncrono com suporte opcional a `If-None-Match` e fallback automático.
     pub async fn get(
         &self,
         url: &str,
         if_none_match: Option<&str>,
+    ) -> Result<HttpResponse, HttpError> {
+        let initial_ua = self.effective_user_agent_override();
+        let resp = self
+            .get_with_user_agent(url, if_none_match, initial_ua)
+            .await?;
+
+        if resp.status == 403
+            && self.config.user_agent == UserAgentPreset::RustMaps
+            && initial_ua.is_none()
+        {
+            let browser_ua = UserAgentPreset::BrowserCompat.as_str();
+            if let Ok(retry_resp) = self
+                .get_with_user_agent(url, if_none_match, Some(browser_ua))
+                .await
+            {
+                if (200..300).contains(&retry_resp.status) || retry_resp.status == 304 {
+                    self.prefer_browser_ua.store(true, Ordering::Relaxed);
+                    tracing::info!(
+                        "Fallback automático para User-Agent compatível com navegador após HTTP 403 em {url}"
+                    );
+                }
+                return Ok(retry_resp);
+            }
+        }
+
+        Ok(resp)
+    }
+
+    async fn get_with_user_agent(
+        &self,
+        url: &str,
+        if_none_match: Option<&str>,
+        user_agent_override: Option<&str>,
     ) -> Result<HttpResponse, HttpError> {
         if is_loopback_url(url) {
             #[cfg(windows)]
@@ -487,77 +535,115 @@ impl HttpClient {
                 && let Some(session) = &self.winhttp
             {
                 return self
-                    .run_winhttp(Arc::clone(session), url, if_none_match)
+                    .run_winhttp(
+                        Arc::clone(session),
+                        url,
+                        if_none_match,
+                        user_agent_override,
+                    )
                     .await;
             }
-            return self.run_reqwest(url, if_none_match).await;
+            return self
+                .run_reqwest(url, if_none_match, user_agent_override)
+                .await;
         }
 
         match self.config.backend {
-            HttpBackend::Reqwest => self.run_reqwest(url, if_none_match).await,
+            HttpBackend::Reqwest => {
+                self.run_reqwest(url, if_none_match, user_agent_override)
+                    .await
+            }
             HttpBackend::WinHttp => {
                 #[cfg(windows)]
                 if let Some(session) = &self.winhttp {
                     return self
-                        .run_winhttp(Arc::clone(session), url, if_none_match)
+                        .run_winhttp(
+                            Arc::clone(session),
+                            url,
+                            if_none_match,
+                            user_agent_override,
+                        )
                         .await;
                 }
-                self.run_reqwest(url, if_none_match).await
+                self.run_reqwest(url, if_none_match, user_agent_override)
+                    .await
             }
             HttpBackend::Auto => {
                 #[cfg(windows)]
                 {
-                    if self.prefer_winhttp.load(Ordering::Relaxed)
-                        && let Some(session) = &self.winhttp
-                    {
-                        return self
-                            .run_winhttp(Arc::clone(session), url, if_none_match)
-                            .await;
-                    }
-
-                    match self.run_reqwest(url, if_none_match).await {
-                        Ok(resp) => Ok(resp),
-                        Err(req_err) => {
-                            if should_fallback_to_winhttp(req_err.kind)
-                                && let Some(session) = &self.winhttp
-                            {
-                                match self
-                                    .run_winhttp(Arc::clone(session), url, if_none_match)
-                                    .await
-                                {
-                                    Ok(win_resp) => {
-                                        self.prefer_winhttp.store(true, Ordering::Relaxed);
-                                        tracing::info!(
-                                            "Fallback automático para WinHTTP bem-sucedido após falha no reqwest ({:?})",
-                                            req_err.kind
-                                        );
-                                        Ok(win_resp)
-                                    }
-                                    Err(win_err) => {
-                                        if req_err.kind == HttpErrorKind::ProxyAuth
-                                            || win_err.kind == HttpErrorKind::ProxyAuth
-                                        {
-                                            Err(win_err)
-                                        } else {
-                                            Err(HttpError::new(
-                                                win_err.kind,
-                                                format!(
-                                                    "{} | {}",
-                                                    req_err.message, win_err.message
-                                                ),
-                                            ))
-                                        }
-                                    }
-                                }
-                            } else {
-                                Err(req_err)
-                            }
-                        }
-                    }
+                    self.get_auto_windows(url, if_none_match, user_agent_override)
+                        .await
                 }
                 #[cfg(not(windows))]
                 {
-                    self.run_reqwest(url, if_none_match).await
+                    self.run_reqwest(url, if_none_match, user_agent_override)
+                        .await
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    async fn get_auto_windows(
+        &self,
+        url: &str,
+        if_none_match: Option<&str>,
+        user_agent_override: Option<&str>,
+    ) -> Result<HttpResponse, HttpError> {
+        if self.prefer_winhttp.load(Ordering::Relaxed)
+            && let Some(session) = &self.winhttp
+        {
+            return self
+                .run_winhttp(
+                    Arc::clone(session),
+                    url,
+                    if_none_match,
+                    user_agent_override,
+                )
+                .await;
+        }
+
+        match self
+            .run_reqwest(url, if_none_match, user_agent_override)
+            .await
+        {
+            Ok(resp) => Ok(resp),
+            Err(req_err) => {
+                if !should_fallback_to_winhttp(req_err.kind) {
+                    return Err(req_err);
+                }
+                let Some(session) = &self.winhttp else {
+                    return Err(req_err);
+                };
+                match self
+                    .run_winhttp(
+                        Arc::clone(session),
+                        url,
+                        if_none_match,
+                        user_agent_override,
+                    )
+                    .await
+                {
+                    Ok(win_resp) => {
+                        self.prefer_winhttp.store(true, Ordering::Relaxed);
+                        tracing::info!(
+                            "Fallback automático para WinHTTP bem-sucedido após falha no reqwest ({:?})",
+                            req_err.kind
+                        );
+                        Ok(win_resp)
+                    }
+                    Err(win_err) => {
+                        if req_err.kind == HttpErrorKind::ProxyAuth
+                            || win_err.kind == HttpErrorKind::ProxyAuth
+                        {
+                            Err(win_err)
+                        } else {
+                            Err(HttpError::new(
+                                win_err.kind,
+                                format!("{} | {}", req_err.message, win_err.message),
+                            ))
+                        }
+                    }
                 }
             }
         }
@@ -585,8 +671,12 @@ impl HttpClient {
         &self,
         url: &str,
         if_none_match: Option<&str>,
+        user_agent_override: Option<&str>,
     ) -> Result<HttpResponse, HttpError> {
         let mut req = self.reqwest.get(url);
+        if let Some(ua) = user_agent_override {
+            req = req.header(USER_AGENT, ua);
+        }
         if let Some(tag) = if_none_match {
             req = req.header(IF_NONE_MATCH, tag);
         }
@@ -638,9 +728,11 @@ impl HttpClient {
         session: Arc<WinHttpSession>,
         url: &str,
         if_none_match: Option<&str>,
+        user_agent_override: Option<&str>,
     ) -> Result<HttpResponse, HttpError> {
         let url_owned = url.to_owned();
         let etag_owned = if_none_match.map(str::to_owned);
+        let ua_owned = user_agent_override.map(str::to_owned);
         let user_owned = self.config.proxy_username.clone();
         let pass_owned = self.config.proxy_password.clone();
         let accept_invalid = self.config.accept_invalid_certs;
@@ -650,6 +742,7 @@ impl HttpClient {
                 proxy_username: &user_owned,
                 proxy_password: &pass_owned,
                 accept_invalid_certs: accept_invalid,
+                user_agent_override: ua_owned.as_deref(),
             };
             session.get(&url_owned, etag_owned.as_deref(), &opts)
         })
@@ -1069,5 +1162,174 @@ mod tests {
         assert_eq!(err.kind, HttpErrorKind::ProxyAuth);
 
         server.join().unwrap();
+    }
+
+    fn read_request_headers(stream: &mut std::net::TcpStream) -> String {
+        let mut raw = Vec::with_capacity(1024);
+        let mut chunk = [0u8; 512];
+        while let Ok(n) = stream.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..n]);
+            if raw.windows(4).any(|w| w == b"\r\n\r\n") || raw.len() >= 8192 {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    fn extract_user_agent(req_txt: &str) -> Option<String> {
+        req_txt.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("user-agent")
+                .then(|| value.trim().to_owned())
+        })
+    }
+
+    #[test]
+    fn http_client_retries_403_with_browser_ua_and_remembers_preference() {
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let server = thread::spawn(move || {
+            for idx in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_request_headers(&mut stream);
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let ua = extract_user_agent(&req).unwrap_or_default();
+                if ua.starts_with("Mozilla/5.0") {
+                    let body = if idx <= 1 { b"OK-1" } else { b"OK-2" };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                } else {
+                    let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let client = HttpClient::new(&NetworkConfig {
+            proxy_mode: ProxyMode::Direct,
+            backend: HttpBackend::Reqwest,
+            user_agent: UserAgentPreset::RustMaps,
+            ..NetworkConfig::default()
+        })
+        .unwrap();
+        let url = format!("http://{addr}/tile/0/0/0.jpg");
+
+        let r1 = client.get_blocking(&url, None).unwrap();
+        assert_eq!(r1.status, 200);
+        assert_eq!(r1.body, b"OK-1");
+
+        let r2 = client.get_blocking(&url, None).unwrap();
+        assert_eq!(r2.status, 200);
+        assert_eq!(r2.body, b"OK-2");
+
+        server.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn http_client_does_not_loop_when_403_persists_with_browser_ua() {
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let server = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_request_headers(&mut stream);
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let client_rm = HttpClient::new(&NetworkConfig {
+            proxy_mode: ProxyMode::Direct,
+            backend: HttpBackend::Reqwest,
+            user_agent: UserAgentPreset::RustMaps,
+            ..NetworkConfig::default()
+        })
+        .unwrap();
+        let url = format!("http://{addr}/tile/0/0/0.jpg");
+
+        let r_rm = client_rm.get_blocking(&url, None).unwrap();
+        assert_eq!(r_rm.status, 403);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        let client_browser = HttpClient::new(&NetworkConfig {
+            proxy_mode: ProxyMode::Direct,
+            backend: HttpBackend::Reqwest,
+            user_agent: UserAgentPreset::BrowserCompat,
+            ..NetworkConfig::default()
+        })
+        .unwrap();
+        let r_br = client_browser.get_blocking(&url, None).unwrap();
+        assert_eq!(r_br.status, 403);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        server.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn winhttp_retries_403_with_browser_ua_override() {
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_request_headers(&mut stream);
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let ua = extract_user_agent(&req).unwrap_or_default();
+                if ua.starts_with("Mozilla/5.0") {
+                    let body = b"WINHTTP-OK";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                } else {
+                    let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let client = HttpClient::new(&NetworkConfig {
+            proxy_mode: ProxyMode::Direct,
+            backend: HttpBackend::WinHttp,
+            user_agent: UserAgentPreset::RustMaps,
+            ..NetworkConfig::default()
+        })
+        .unwrap();
+        let url = format!("http://{addr}/tile/0/0/0.jpg");
+        let resp = client.get_blocking(&url, None).unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"WINHTTP-OK");
+        assert_eq!(resp.backend_used, "WinHTTP");
+
+        server.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

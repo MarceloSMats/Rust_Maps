@@ -120,6 +120,7 @@ pub(crate) struct WinHttpRequestOpts<'a> {
     pub proxy_username: &'a str,
     pub proxy_password: &'a str,
     pub accept_invalid_certs: bool,
+    pub user_agent_override: Option<&'a str>,
 }
 
 /// Sessão compartilhada e thread-safe do `WinHTTP` (mantém pool de conexões e cache de PAC).
@@ -298,6 +299,11 @@ impl WinHttpSession {
         }
 
         let mut headers_txt = String::from("Accept: */*\r\n");
+        if let Some(ua) = opts.user_agent_override {
+            headers_txt.push_str("User-Agent: ");
+            headers_txt.push_str(ua);
+            headers_txt.push_str("\r\n");
+        }
         if let Some(tag) = if_none_match {
             headers_txt.push_str("If-None-Match: ");
             headers_txt.push_str(tag);
@@ -784,6 +790,7 @@ mod tests {
             proxy_username: "",
             proxy_password: "",
             accept_invalid_certs: false,
+            user_agent_override: None,
         };
         let url = format!("http://{addr}/tile/0/0/0.png");
         let res1 = session.get(&url, None, &opts).unwrap();
