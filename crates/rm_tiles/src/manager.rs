@@ -76,6 +76,11 @@ pub enum TileEvent {
         results: Result<Vec<GeocodeResult>, String>,
         from_cache: bool,
     },
+    SourceAccessBlocked {
+        source_id: String,
+        status: u16,
+        detail: String,
+    },
 }
 
 /// Configuração inicial do `TileManager`.
@@ -127,6 +132,7 @@ enum FetchOutcome {
     NotModified {
         backend: &'static str,
     },
+    HttpForbidden(String),
     HttpFailure,
     NetworkFailure(String),
 }
@@ -625,6 +631,20 @@ impl WorkerState {
                     coord: result.key.1,
                 });
             }
+            FetchOutcome::HttpForbidden(detail) => {
+                self.in_flight.remove(&result.key);
+                // HTTP 403 indica bloqueio específico de política/proxy na fonte, não ausência global de rede.
+                let _ = self.record_network_success();
+                self.send_event(TileEvent::SourceAccessBlocked {
+                    source_id: result.key.0.clone(),
+                    status: 403,
+                    detail,
+                });
+                self.send_event(TileEvent::TileUnavailable {
+                    source_id: result.key.0,
+                    coord: result.key.1,
+                });
+            }
             FetchOutcome::NetworkFailure(msg) => {
                 self.in_flight.remove(&result.key);
                 let err_changed = self.last_error.as_deref() != Some(msg.as_str());
@@ -1103,7 +1123,7 @@ async fn fetch_once(client: &HttpClient, url: &str, etag: Option<&str>) -> Fetch
                 }
             } else if resp.status == 403 {
                 tracing::warn!("Acesso HTTP 403 ao buscar {url}");
-                FetchOutcome::NetworkFailure(
+                FetchOutcome::HttpForbidden(
                     "Acesso bloqueado pelo proxy/firewall (HTTP 403). Verifique User-Agent compatível ou políticas da rede.".to_owned(),
                 )
             } else {
@@ -1793,6 +1813,201 @@ mod tests {
         assert!(
             !is_esri_placeholder_image(&plain_img, plain_bytes.len()),
             "cinza puro sem texto não deve ser placeholder"
+        );
+    }
+
+    fn start_forbidden_tile_server() -> TestServer {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("rt 403");
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let not_modified_count = Arc::new(AtomicUsize::new(0));
+        let listener = rt
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .expect("bind 403");
+        let addr = listener.local_addr().expect("addr 403");
+        let hits = Arc::clone(&hit_count);
+        let task = rt.spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let hits = Arc::clone(&hits);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        TestServer {
+            addr,
+            hit_count,
+            not_modified_count,
+            rt,
+            task,
+        }
+    }
+
+    #[test]
+    fn http_403_isolado_por_fonte_nao_derruba_app_para_offline() {
+        let forbidden_server = start_forbidden_tile_server();
+        let ok_server = start_test_tile_server(sample_png_bytes());
+
+        let mgr = TileManager::spawn(
+            &ManagerConfig {
+                cache_path: None,
+                max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
+                manual_offline: false,
+                network: NetworkConfig {
+                    proxy_mode: crate::http::ProxyMode::Direct,
+                    ..NetworkConfig::default()
+                },
+            },
+            None,
+        )
+        .expect("spawn manager");
+
+        let wayback_source = TileSource {
+            id: "esri-wayback-10".to_owned(),
+            name: "Esri Wayback (20/02/2014)".to_owned(),
+            category: SourceCategory::Basemap,
+            url_template: format!("http://{}/tile/10/{{z}}/{{y}}/{{x}}", forbidden_server.addr),
+            subdomains: Vec::new(),
+            scheme: TileScheme::Xyz,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution: "© Esri Wayback".to_owned(),
+            built_in: true,
+        };
+
+        let coords: Vec<(TileSource, TileCoord)> = (0..6)
+            .map(|x| (wayback_source.clone(), TileCoord::new(3, x, 2)))
+            .collect();
+        mgr.request_tiles(coords);
+
+        let mut unavailable_count = 0usize;
+        let mut blocked_events = Vec::new();
+        let mut saw_auto_offline = false;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline && unavailable_count < 6 {
+            let events: Vec<TileEvent> = mgr
+                .recv_timeout(Duration::from_millis(200))
+                .into_iter()
+                .chain(mgr.drain_events())
+                .collect();
+            for ev in events {
+                match ev {
+                    TileEvent::TileUnavailable { source_id, .. }
+                        if source_id == "esri-wayback-10" =>
+                    {
+                        unavailable_count += 1;
+                    }
+                    TileEvent::SourceAccessBlocked {
+                        source_id,
+                        status,
+                        detail,
+                    } => blocked_events.push((source_id, status, detail)),
+                    TileEvent::StatusChanged {
+                        mode: ConnectivityMode::AutoOffline,
+                        ..
+                    } => saw_auto_offline = true,
+                    _ => {}
+                }
+            }
+        }
+
+        assert_eq!(unavailable_count, 6);
+        assert!(
+            !saw_auto_offline,
+            "HTTP 403 isolado não deve ativar ConnectivityMode::AutoOffline"
+        );
+        assert!(
+            blocked_events
+                .iter()
+                .any(|(id, st, d)| id == "esri-wayback-10" && *st == 403 && d.contains("403")),
+            "esperava TileEvent::SourceAccessBlocked para esri-wayback-10, obtido: {blocked_events:?}"
+        );
+
+        let ok_source = TileSource {
+            id: "esri-world-imagery".to_owned(),
+            name: "Esri Satélite".to_owned(),
+            category: SourceCategory::Basemap,
+            url_template: format!("http://{}/{{z}}/{{x}}/{{y}}.png", ok_server.addr),
+            subdomains: Vec::new(),
+            scheme: TileScheme::Xyz,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution: "© Esri".to_owned(),
+            built_in: true,
+        };
+        mgr.request_tiles(vec![(ok_source, TileCoord::new(1, 0, 1))]);
+        let (w, h, _) = wait_for_ready(&mgr);
+        assert_eq!((w, h), (2, 2));
+
+        forbidden_server.task.abort();
+        drop(forbidden_server.rt);
+        ok_server.task.abort();
+        drop(ok_server.rt);
+    }
+
+    #[test]
+    fn falhas_de_transporte_consecutivas_ainda_ativam_auto_offline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind temp");
+        let closed_addr = listener.local_addr().expect("addr temp");
+        drop(listener);
+
+        let mgr = TileManager::spawn(
+            &ManagerConfig {
+                cache_path: None,
+                max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
+                manual_offline: false,
+                network: NetworkConfig {
+                    proxy_mode: crate::http::ProxyMode::Direct,
+                    ..NetworkConfig::default()
+                },
+            },
+            None,
+        )
+        .expect("spawn manager");
+
+        let source = TileSource {
+            id: "dead-server".to_owned(),
+            name: "Servidor Indisponível".to_owned(),
+            category: SourceCategory::Basemap,
+            url_template: format!("http://{closed_addr}/{{z}}/{{x}}/{{y}}.png"),
+            subdomains: Vec::new(),
+            scheme: TileScheme::Xyz,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution: "© Teste".to_owned(),
+            built_in: false,
+        };
+
+        let coords: Vec<(TileSource, TileCoord)> = (0..4)
+            .map(|x| (source.clone(), TileCoord::new(2, x, 1)))
+            .collect();
+        mgr.request_tiles(coords);
+
+        let mut saw_auto_offline = false;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if let Some(TileEvent::StatusChanged {
+                mode: ConnectivityMode::AutoOffline,
+                ..
+            }) = mgr.recv_timeout(Duration::from_millis(200))
+            {
+                saw_auto_offline = true;
+                break;
+            }
+        }
+        assert!(
+            saw_auto_offline,
+            "falhas reais de transporte devem continuar ativando AutoOffline"
         );
     }
 }

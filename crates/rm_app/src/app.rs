@@ -1252,6 +1252,15 @@ impl RustMapsApp {
                     self.search_panel
                         .apply_geocode_event(query, provider, results, from_cache);
                 }
+                TileEvent::SourceAccessBlocked {
+                    source_id,
+                    status,
+                    detail,
+                } => {
+                    tracing::warn!(
+                        "Acesso bloqueado (HTTP {status}) na fonte {source_id}: {detail}"
+                    );
+                }
             }
         }
 
