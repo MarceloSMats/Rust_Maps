@@ -30,12 +30,12 @@
 
 ## Fase 3: Feedback na Barra Wayback (`rm_app`), Versionamento e Verificação Final
 
-- [ ] Task: Integrar aviso de bloqueio `HTTP 403`, tratamento de erro de catálogo e ações rápidas na barra Wayback (`rm_app`)
-  - [ ] Escrever testes headless (`egui::Context`, limpando `out.textures_delta.clear()`) em `crates/rm_app/src/app.rs` (e `wayback_ui.rs`) validando: (a) recebimento de `TileEvent::SourceAccessBlocked` para a release Wayback ativa exibe o aviso de bloqueio na barra Wayback mantendo `connectivity == ConnectivityMode::Online`, e o aviso é limpo ao receber `TileReady` ou voltar à **Imagem atual**; (b) recebimento de `TileEvent::WaybackCatalogReady { releases: Err(_), .. }` armazena a mensagem de erro, libera nova tentativa (`catalog_requested == false`) e exibe o botão **Tentar novamente**; (c) renderização headless da barra flutuante com erro de bloqueio e botões **Tentar novamente** e **Configurar rede**.
-  - [ ] Centralizar todas as novas strings PT-BR (e atualizar `SETTINGS_NET_TESTING`) em `crates/rm_app/src/strings.rs`; evoluir `WaybackState` em `crates/rm_app/src/wayback_ui.rs` (`catalog_error`, `blocked_error`, ações de retorno `WaybackBarAction`) e conectar os eventos `SourceAccessBlocked`, `TileReady` e `WaybackCatalogReady` em `crates/rm_app/src/app.rs`.
-  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
+- [x] Task: Integrar aviso de bloqueio `HTTP 403`, tratamento de erro de catálogo e ações rápidas na barra Wayback (`rm_app`) (7cd7ed8)
+  - [x] Escrever testes headless (`egui::Context`, limpando `out.textures_delta.clear()`) em `crates/rm_app/src/app.rs` (e `wayback_ui.rs`) validando: (a) recebimento de `TileEvent::SourceAccessBlocked` para a release Wayback ativa exibe o aviso de bloqueio na barra Wayback mantendo `connectivity == ConnectivityMode::Online`, e o aviso é limpo ao receber `TileReady` ou voltar à **Imagem atual**; (b) recebimento de `TileEvent::WaybackCatalogReady { releases: Err(_), .. }` armazena a mensagem de erro, libera nova tentativa (`catalog_requested == false`) e exibe o botão **Tentar novamente**; (c) renderização headless da barra flutuante com erro de bloqueio e botões **Tentar novamente** e **Configurar rede**.
+  - [x] Centralizar todas as novas strings PT-BR (e atualizar `SETTINGS_NET_TESTING`) em `crates/rm_app/src/strings.rs`; evoluir `WaybackState` em `crates/rm_app/src/wayback_ui.rs` (`catalog_error`, `blocked_error`, ações de retorno `WaybackBarAction`) e conectar os eventos `SourceAccessBlocked`, `TileReady` e `WaybackCatalogReady` em `crates/rm_app/src/app.rs`.
+  - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
 
-- [ ] Task: Incrementar versão PATCH e validar todos os portões de qualidade e orçamento de release
+- [~] Task: Incrementar versão PATCH e validar todos os portões de qualidade e orçamento de release
   - [ ] Incrementar a versão PATCH em `Cargo.toml`, sincronizar `wix/main.wxs`, registrar as mudanças em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
   - [ ] Executar suíte completa de verificação: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
   - [ ] Validar aderência completa a todos os critérios de aceite da `spec.md`.
