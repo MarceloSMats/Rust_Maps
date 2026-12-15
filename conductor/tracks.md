@@ -18,5 +18,5 @@
 
 ---
 
-- [ ] **Track: Correção de HTTP 403 e queda para modo offline nas Imagens Históricas (Esri Wayback) em redes corporativas**
+- [~] **Track: Correção de HTTP 403 e queda para modo offline nas Imagens Históricas (Esri Wayback) em redes corporativas**
   *Link: [./tracks/wayback_403_offline_20261215/index.md](./tracks/wayback_403_offline_20261215/index.md)*
