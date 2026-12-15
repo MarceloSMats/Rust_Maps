@@ -1,0 +1,43 @@
+# Plano de Implementação — Correção de HTTP 403 e Queda para Modo Offline nas Imagens Históricas (Esri Wayback) em Redes Corporativas
+
+## Fase 1: Fallback de `User-Agent` em `HTTP 403`, Normalização HTTPS do Wayback e Diagnóstico de Rede (`rm_tiles`)
+
+- [ ] Task: Normalizar URLs `http://` para `https://` nas releases do Wayback (`rm_tiles/src/wayback.rs`)
+  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/wayback.rs` verificando que `normalize_wayback_tile_url` converte URLs com prefixo `http://` (case-insensitive) para `https://`, mantendo a substituição de `{level}/{row}/{col}` para `{z}/{y}/{x}`.
+  - [ ] Implementar a normalização `http://` → `https://` em `normalize_wayback_tile_url` (`crates/rm_tiles/src/wayback.rs`).
+  - [ ] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles wayback`.
+
+- [ ] Task: Implementar fallback automático de `User-Agent` (`BrowserCompat`) em `HTTP 403` no `HttpClient` (`reqwest` e `WinHTTP`)
+  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` usando servidor TCP local cobrindo: (a) servidor que rejeita `RustMaps/...` com `HTTP 403` e aceita `BrowserCompat` retorna `HTTP 200` em 1 retry e memoriza a preferência de sessão (sem retry extra nas requisições seguintes); (b) servidor que retorna `HTTP 403` para ambos `User-Agent` encerra após no máximo 1 retry sem loop; (c) cliente já configurado com `UserAgentPreset::BrowserCompat` não executa retry duplicado; (d) no Windows, validar o override de `User-Agent` também via `HttpBackend::WinHttp`.
+  - [ ] Adicionar `prefer_browser_ua: Arc<AtomicBool>` em `HttpClient` (`crates/rm_tiles/src/http.rs`), suporte a override de `User-Agent` por requisição em `run_reqwest` e em `WinHttpRequestOpts` (`crates/rm_tiles/src/winhttp.rs`), e retry único automático ao receber `HTTP 403` com `UserAgentPreset::RustMaps`.
+  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles http` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
+
+- [ ] Task: Incluir verificação do **Esri Wayback** e diagnóstico de bloqueio parcial em `run_connectivity_diagnostics` (`rm_tiles/src/http.rs`)
+  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` para `build_diagnostic_suggestion` validando: (a) cenário de bloqueio parcial (`Esri Satélite` OK e `Esri Wayback` com `HTTP 403`) sugerindo liberação de `wayback.maptiles.arcgis.com` ou `User-Agent` compatível; (b) cenário onde todos os endpoints retornam `HTTP 403`.
+  - [ ] Adicionar o endpoint **Esri Wayback (Imagens Históricas)** (`https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/0/0/0`) em `run_connectivity_diagnostics` e refinar `build_diagnostic_suggestion`.
+  - [ ] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles`.
+
+- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+
+## Fase 2: Isolamento de `HTTP 403` por Fonte no `TileManager` (`rm_tiles`)
+
+- [ ] Task: Separar `HTTP 403` de `NetworkFailure` global e emitir `TileEvent::SourceAccessBlocked` (`rm_tiles/src/manager.rs`)
+  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` com servidores TCP locais cobrindo: (a) 6+ tiles consecutivos com `HTTP 403` em uma fonte (`esri-wayback-10`) **não** colocam o `TileManager` em `ConnectivityMode::AutoOffline` (permanece `Online`), emitem `TileEvent::SourceAccessBlocked { source_id, status: 403, detail }` e `TileEvent::TileUnavailable`; (b) outra fonte saudável solicitada na mesma sessão continua retornando `TileEvent::TileReady` normalmente; (c) falhas reais de transporte/conexão continuam ativando `AutoOffline` após `AUTO_OFFLINE_THRESHOLD`.
+  - [ ] Introduzir `FetchOutcome::HttpForbidden(String)` em `fetch_once` e `TileEvent::SourceAccessBlocked { source_id: String, status: u16, detail: String }` em `TileEvent` (`crates/rm_tiles/src/manager.rs`, reexportado via `rm_tiles/src/lib.rs`); atualizar `handle_fetch_result` para não incrementar `consecutive_net_failures` em `HttpForbidden`.
+  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
+
+- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+
+## Fase 3: Feedback na Barra Wayback (`rm_app`), Versionamento e Verificação Final
+
+- [ ] Task: Integrar aviso de bloqueio `HTTP 403`, tratamento de erro de catálogo e ações rápidas na barra Wayback (`rm_app`)
+  - [ ] Escrever testes headless (`egui::Context`, limpando `out.textures_delta.clear()`) em `crates/rm_app/src/app.rs` (e `wayback_ui.rs`) validando: (a) recebimento de `TileEvent::SourceAccessBlocked` para a release Wayback ativa exibe o aviso de bloqueio na barra Wayback mantendo `connectivity == ConnectivityMode::Online`, e o aviso é limpo ao receber `TileReady` ou voltar à **Imagem atual**; (b) recebimento de `TileEvent::WaybackCatalogReady { releases: Err(_), .. }` armazena a mensagem de erro, libera nova tentativa (`catalog_requested == false`) e exibe o botão **Tentar novamente**; (c) renderização headless da barra flutuante com erro de bloqueio e botões **Tentar novamente** e **Configurar rede**.
+  - [ ] Centralizar todas as novas strings PT-BR (e atualizar `SETTINGS_NET_TESTING`) em `crates/rm_app/src/strings.rs`; evoluir `WaybackState` em `crates/rm_app/src/wayback_ui.rs` (`catalog_error`, `blocked_error`, ações de retorno `WaybackBarAction`) e conectar os eventos `SourceAccessBlocked`, `TileReady` e `WaybackCatalogReady` em `crates/rm_app/src/app.rs`.
+  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
+
+- [ ] Task: Incrementar versão PATCH e validar todos os portões de qualidade e orçamento de release
+  - [ ] Incrementar a versão PATCH em `Cargo.toml`, sincronizar `wix/main.wxs`, registrar as mudanças em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
+  - [ ] Executar suíte completa de verificação: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
+  - [ ] Validar aderência completa a todos os critérios de aceite da `spec.md`.
+
+- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)

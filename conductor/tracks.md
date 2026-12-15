@@ -15,3 +15,8 @@
 
 - [~] **Track: Salvamento de desenhos/régua como nova camada ou agrupamento em pasta, cor diferenciada de quadros flutuantes e ícone de Importar**
   *Link: [./tracks/draw_layer_grouping_floating_ui_import_icon_20261207/index.md](./tracks/draw_layer_grouping_floating_ui_import_icon_20261207/index.md)*
+
+---
+
+- [ ] **Track: Correção de HTTP 403 e queda para modo offline nas Imagens Históricas (Esri Wayback) em redes corporativas**
+  *Link: [./tracks/wayback_403_offline_20261215/index.md](./tracks/wayback_403_offline_20261215/index.md)*
