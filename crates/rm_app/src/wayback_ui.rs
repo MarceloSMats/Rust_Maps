@@ -183,9 +183,8 @@ impl WaybackState {
             if self.last_local_tile != Some(tile_key) && !self.local_loading {
                 self.last_local_tile = Some(tile_key);
                 if let Some(m) = mgr {
-                    let nums: Vec<u32> = self.releases.iter().map(|r| r.release_num).collect();
                     self.local_loading = true;
-                    m.query_wayback_local_changes(nums, center_tile);
+                    m.query_wayback_local_changes(self.releases.clone(), center_tile);
                 }
             }
         }
@@ -270,9 +269,8 @@ impl WaybackState {
             {
                 self.last_local_tile = Some((center_tile.z, center_tile.x, center_tile.y));
                 if let Some(m) = mgr {
-                    let nums: Vec<u32> = self.releases.iter().map(|r| r.release_num).collect();
                     self.local_loading = true;
-                    m.query_wayback_local_changes(nums, center_tile);
+                    m.query_wayback_local_changes(self.releases.clone(), center_tile);
                 }
             }
             if self.local_loading || self.catalog_loading {

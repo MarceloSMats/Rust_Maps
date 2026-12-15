@@ -69,6 +69,7 @@ pub enum TileEvent {
     WaybackLocalChangesReady {
         coord: TileCoord,
         release_nums: Vec<u32>,
+        error: Option<String>,
     },
     GeocodeResultsReady {
         query: String,
@@ -112,8 +113,9 @@ enum ManagerCmd {
         force_refresh: bool,
     },
     QueryWaybackLocalChanges {
-        release_nums: Vec<u32>,
+        releases: Vec<WaybackRelease>,
         coord: TileCoord,
+        tilemap_base: Option<String>,
     },
     GeocodeSearch {
         query: String,
@@ -164,6 +166,7 @@ enum AuxFetchResult {
     WaybackLocalChanges {
         coord: TileCoord,
         release_nums: Vec<u32>,
+        error: Option<String>,
     },
     Geocode {
         query: String,
@@ -299,12 +302,29 @@ impl TileManager {
             .send(ManagerCmd::LoadWaybackCatalog { force_refresh });
     }
 
-    /// Descobre quais releases do Esri Wayback têm alteração local para `coord`.
-    pub fn query_wayback_local_changes(&self, release_nums: Vec<u32>, coord: TileCoord) {
-        if !release_nums.is_empty() {
+    /// Descobre quais releases do Esri Wayback têm alteração visual local para `coord`.
+    pub fn query_wayback_local_changes(&self, releases: Vec<WaybackRelease>, coord: TileCoord) {
+        if !releases.is_empty() {
             let _ = self.cmd_tx.send(ManagerCmd::QueryWaybackLocalChanges {
-                release_nums,
+                releases,
                 coord,
+                tilemap_base: None,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    fn query_wayback_local_changes_with_base(
+        &self,
+        releases: Vec<WaybackRelease>,
+        coord: TileCoord,
+        tilemap_base: &str,
+    ) {
+        if !releases.is_empty() {
+            let _ = self.cmd_tx.send(ManagerCmd::QueryWaybackLocalChanges {
+                releases,
+                coord,
+                tilemap_base: Some(tilemap_base.to_owned()),
             });
         }
     }
@@ -386,75 +406,12 @@ impl WorkerState {
             select! {
                 recv(cmd_rx) -> msg => {
                     match msg {
-                        Ok(ManagerCmd::RequestTiles(items)) => {
-                            self.handle_requests(items, &fetch_tx, &decode_tx);
-                        }
-                        Ok(ManagerCmd::SetManualOffline(offline)) => {
-                            self.manual_offline = offline;
-                            if !offline {
-                                self.consecutive_net_failures = 0;
-                                self.auto_offline_until = None;
-                                self.last_error = None;
-                            }
-                            self.emit_status();
-                        }
-                        Ok(ManagerCmd::RetryOnline) => {
-                            self.consecutive_net_failures = 0;
-                            self.auto_offline_until = None;
-                            self.last_error = None;
-                            self.emit_status();
-                        }
-                        Ok(ManagerCmd::UpdateNetworkConfig(cfg)) => {
-                            match HttpClient::new(&cfg) {
-                                Ok(new_client) => {
-                                    self.active_backend =
-                                        Some(new_client.active_backend_label().to_owned());
-                                    self.client = new_client;
-                                    self.consecutive_net_failures = 0;
-                                    self.auto_offline_until = None;
-                                    self.last_error = None;
-                                }
-                                Err(err) => {
-                                    tracing::warn!("Falha ao aplicar configuração de rede: {err}");
-                                    self.last_error = Some(err);
-                                }
-                            }
-                            self.emit_status();
-                        }
-                        Ok(ManagerCmd::SetMaxCacheBytes(max_bytes)) => {
-                            self.max_cache_bytes = max_bytes;
-                            if self.cache.enforce_limit(max_bytes).is_ok() {
-                                self.emit_status();
+                        Ok(cmd) => {
+                            if !self.handle_cmd(cmd, &fetch_tx, &decode_tx, &aux_tx) {
+                                break;
                             }
                         }
-                        Ok(ManagerCmd::ClearCache) => {
-                            self.revalidated.clear();
-                            if self.cache.clear_all().is_ok() {
-                                self.emit_status();
-                            }
-                        }
-                        Ok(ManagerCmd::QueryImageryMetadata { source_id, metadata_url, lon, lat, zoom }) => {
-                            self.handle_metadata_query(&source_id, &metadata_url, lon, lat, zoom, &aux_tx);
-                        }
-                        Ok(ManagerCmd::LoadWaybackCatalog { force_refresh }) => {
-                            self.handle_wayback_catalog(force_refresh, &aux_tx);
-                        }
-                        Ok(ManagerCmd::QueryWaybackLocalChanges { release_nums, coord }) => {
-                            self.handle_wayback_local_changes(release_nums, coord, &aux_tx);
-                        }
-                        Ok(ManagerCmd::GeocodeSearch {
-                            query,
-                            provider,
-                            base_override,
-                        }) => {
-                            self.handle_geocode_search(
-                                query,
-                                provider,
-                                base_override.as_deref(),
-                                &aux_tx,
-                            );
-                        }
-                        Ok(ManagerCmd::Shutdown) | Err(_) => break,
+                        Err(_) => break,
                     }
                 }
                 recv(fetch_rx) -> res => {
@@ -474,6 +431,91 @@ impl WorkerState {
                 }
             }
         }
+    }
+
+    fn handle_cmd(
+        &mut self,
+        cmd: ManagerCmd,
+        fetch_tx: &Sender<FetchResult>,
+        decode_tx: &Sender<DecodeResult>,
+        aux_tx: &Sender<AuxFetchResult>,
+    ) -> bool {
+        match cmd {
+            ManagerCmd::RequestTiles(items) => {
+                self.handle_requests(items, fetch_tx, decode_tx);
+            }
+            ManagerCmd::SetManualOffline(offline) => {
+                self.manual_offline = offline;
+                if !offline {
+                    self.consecutive_net_failures = 0;
+                    self.auto_offline_until = None;
+                    self.last_error = None;
+                }
+                self.emit_status();
+            }
+            ManagerCmd::RetryOnline => {
+                self.consecutive_net_failures = 0;
+                self.auto_offline_until = None;
+                self.last_error = None;
+                self.emit_status();
+            }
+            ManagerCmd::UpdateNetworkConfig(cfg) => {
+                match HttpClient::new(&cfg) {
+                    Ok(new_client) => {
+                        self.active_backend = Some(new_client.active_backend_label().to_owned());
+                        self.client = new_client;
+                        self.consecutive_net_failures = 0;
+                        self.auto_offline_until = None;
+                        self.last_error = None;
+                    }
+                    Err(err) => {
+                        tracing::warn!("Falha ao aplicar configuração de rede: {err}");
+                        self.last_error = Some(err);
+                    }
+                }
+                self.emit_status();
+            }
+            ManagerCmd::SetMaxCacheBytes(max_bytes) => {
+                self.max_cache_bytes = max_bytes;
+                if self.cache.enforce_limit(max_bytes).is_ok() {
+                    self.emit_status();
+                }
+            }
+            ManagerCmd::ClearCache => {
+                self.revalidated.clear();
+                if self.cache.clear_all().is_ok() {
+                    self.emit_status();
+                }
+            }
+            ManagerCmd::QueryImageryMetadata {
+                source_id,
+                metadata_url,
+                lon,
+                lat,
+                zoom,
+            } => {
+                self.handle_metadata_query(&source_id, &metadata_url, lon, lat, zoom, aux_tx);
+            }
+            ManagerCmd::LoadWaybackCatalog { force_refresh } => {
+                self.handle_wayback_catalog(force_refresh, aux_tx);
+            }
+            ManagerCmd::QueryWaybackLocalChanges {
+                releases,
+                coord,
+                tilemap_base,
+            } => {
+                self.handle_wayback_local_changes(releases, coord, tilemap_base.as_deref(), aux_tx);
+            }
+            ManagerCmd::GeocodeSearch {
+                query,
+                provider,
+                base_override,
+            } => {
+                self.handle_geocode_search(query, provider, base_override.as_deref(), aux_tx);
+            }
+            ManagerCmd::Shutdown => return false,
+        }
+        true
     }
 
     fn mode(&self) -> ConnectivityMode {
@@ -832,11 +874,12 @@ impl WorkerState {
 
     fn handle_wayback_local_changes(
         &mut self,
-        release_nums: Vec<u32>,
+        releases: Vec<WaybackRelease>,
         coord: TileCoord,
+        tilemap_base: Option<&str>,
         aux_tx: &Sender<AuxFetchResult>,
     ) {
-        let kv_key = format!("wb_local:{}:{}:{}", coord.z, coord.x, coord.y);
+        let kv_key = format!("wb_local_v2:{}:{}:{}", coord.z, coord.x, coord.y);
         if let Ok(Some(cached)) = self.cache.get_kv(&kv_key) {
             let parsed: Vec<u32> = cached
                 .split(',')
@@ -846,6 +889,7 @@ impl WorkerState {
                 self.send_event(TileEvent::WaybackLocalChangesReady {
                     coord,
                     release_nums: parsed,
+                    error: None,
                 });
                 return;
             }
@@ -854,60 +898,27 @@ impl WorkerState {
         if !self.can_attempt_network() {
             self.send_event(TileEvent::WaybackLocalChangesReady {
                 coord,
-                release_nums,
+                release_nums: Vec::new(),
+                error: Some("Filtro de alterações locais indisponível offline.".to_owned()),
             });
             return;
         }
 
         let client = self.client.clone();
+        let semaphore = Arc::clone(&self.semaphore);
+        let base = tilemap_base.unwrap_or(WAYBACK_TILEMAP_BASE).to_owned();
         let tx = aux_tx.clone();
         self.runtime.spawn(async move {
-            let mut desc = release_nums;
-            desc.sort_unstable_by(|a, b| b.cmp(a));
-            let mut changed = Vec::new();
-            let mut idx = 0usize;
-            let mut steps = 0usize;
-
-            while idx < desc.len() && steps < 24 {
-                steps += 1;
-                let rel = desc[idx];
-                let url = format!(
-                    "{WAYBACK_TILEMAP_BASE}/{rel}/{}/{}/{}",
-                    coord.z, coord.y, coord.x
-                );
-                let Ok(resp) = client.get(&url, None).await else {
-                    break;
-                };
-                if !(200..300).contains(&resp.status) {
-                    idx += 1;
-                    continue;
-                }
-                let body = String::from_utf8_lossy(&resp.body);
-                let (present, prev) = parse_tilemap_response(&body);
-                if present {
-                    changed.push(rel);
-                }
-                if let Some(target_prev) = prev {
-                    if let Some(next_idx) = desc.iter().position(|&r| r <= target_prev) {
-                        if next_idx > idx {
-                            idx = next_idx;
-                        } else {
-                            idx += 1;
-                        }
-                    } else {
-                        break;
-                    }
-                } else {
-                    idx += 1;
-                }
-            }
-
-            if changed.is_empty() {
-                changed = desc;
-            }
+            let res =
+                compute_wayback_local_changes(&client, &semaphore, &base, releases, coord).await;
+            let (release_nums, error) = match res {
+                Ok(nums) => (nums, None),
+                Err(err) => (Vec::new(), Some(err)),
+            };
             let _ = tx.send(AuxFetchResult::WaybackLocalChanges {
                 coord,
-                release_nums: changed,
+                release_nums,
+                error,
             });
         });
     }
@@ -1013,13 +1024,17 @@ impl WorkerState {
             AuxFetchResult::WaybackLocalChanges {
                 coord,
                 release_nums,
+                error,
             } => {
-                let kv_key = format!("wb_local:{}:{}:{}", coord.z, coord.x, coord.y);
-                let joined: Vec<String> = release_nums.iter().map(u32::to_string).collect();
-                let _ = self.cache.put_kv(&kv_key, &joined.join(","), now);
+                if error.is_none() && !release_nums.is_empty() {
+                    let kv_key = format!("wb_local_v2:{}:{}:{}", coord.z, coord.x, coord.y);
+                    let joined: Vec<String> = release_nums.iter().map(u32::to_string).collect();
+                    let _ = self.cache.put_kv(&kv_key, &joined.join(","), now);
+                }
                 self.send_event(TileEvent::WaybackLocalChangesReady {
                     coord,
                     release_nums,
+                    error,
                 });
             }
             AuxFetchResult::Geocode {
@@ -1084,6 +1099,187 @@ impl WorkerState {
             cb();
         }
     }
+}
+
+async fn compute_wayback_local_changes(
+    client: &HttpClient,
+    semaphore: &Arc<Semaphore>,
+    tilemap_base: &str,
+    releases: Vec<WaybackRelease>,
+    coord: TileCoord,
+) -> Result<Vec<u32>, String> {
+    let mut releases_desc = releases;
+    releases_desc.sort_by(|a, b| {
+        b.date_iso
+            .cmp(&a.date_iso)
+            .then_with(|| b.release_num.cmp(&a.release_num))
+    });
+
+    let mut probe_coord = coord;
+    let mut resolved_coord = coord;
+    let mut candidates_desc = Vec::new();
+    for _ in 0..4 {
+        candidates_desc =
+            walk_wayback_tilemap(client, tilemap_base, &releases_desc, probe_coord).await?;
+        if !candidates_desc.is_empty() {
+            resolved_coord = probe_coord;
+            break;
+        }
+        let Some(parent) = probe_coord.parent() else {
+            break;
+        };
+        probe_coord = parent;
+    }
+
+    if candidates_desc.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    candidates_desc.reverse();
+    deduplicate_wayback_candidates(client, semaphore, &candidates_desc, resolved_coord).await
+}
+
+async fn walk_wayback_tilemap(
+    client: &HttpClient,
+    tilemap_base: &str,
+    releases_desc: &[WaybackRelease],
+    coord: TileCoord,
+) -> Result<Vec<WaybackRelease>, String> {
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    let mut idx = 0usize;
+
+    while idx < releases_desc.len() {
+        let rel = &releases_desc[idx];
+        let url = format!(
+            "{tilemap_base}/{}/{}/{}/{}",
+            rel.release_num, coord.z, coord.y, coord.x
+        );
+        let resp = match client.get(&url, None).await {
+            Ok(r) => r,
+            Err(err) if candidates.is_empty() => {
+                return Err(format!("Falha ao consultar alterações locais: {err}"));
+            }
+            Err(_) => break,
+        };
+        if resp.status == 403 {
+            return Err(
+                "Acesso bloqueado pelo proxy/firewall (HTTP 403). Verifique User-Agent compatível ou políticas da rede."
+                    .to_owned(),
+            );
+        }
+        if !(200..300).contains(&resp.status) {
+            idx += 1;
+            continue;
+        }
+
+        let body = String::from_utf8_lossy(&resp.body);
+        let (present, selected) = parse_tilemap_response(&body);
+        if !present {
+            if let Some(sel) = selected
+                && let Some(pos) = releases_desc.iter().position(|r| r.release_num == sel)
+                && pos > idx
+            {
+                idx = pos;
+                continue;
+            }
+            break;
+        }
+
+        let effective_num = selected.unwrap_or(rel.release_num);
+        if let Some(pos) = releases_desc
+            .iter()
+            .position(|r| r.release_num == effective_num)
+        {
+            if seen.insert(releases_desc[pos].release_num) {
+                candidates.push(releases_desc[pos].clone());
+            }
+            if pos >= idx {
+                idx = pos + 1;
+            } else {
+                break;
+            }
+        } else {
+            if seen.insert(rel.release_num) {
+                candidates.push(rel.clone());
+            }
+            idx += 1;
+        }
+    }
+
+    Ok(candidates)
+}
+
+async fn deduplicate_wayback_candidates(
+    client: &HttpClient,
+    semaphore: &Arc<Semaphore>,
+    candidates_asc: &[WaybackRelease],
+    coord: TileCoord,
+) -> Result<Vec<u32>, String> {
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, rel) in candidates_asc.iter().enumerate() {
+        let url = rel.to_tile_source().format_url(coord);
+        let client = client.clone();
+        let semaphore = Arc::clone(semaphore);
+        join_set.spawn(async move {
+            let Ok(_permit) = semaphore.acquire_owned().await else {
+                return (idx, None);
+            };
+            let res = client.get(&url, None).await;
+            (idx, Some(res))
+        });
+    }
+
+    let mut fetched: Vec<Option<Result<crate::http::HttpResponse, crate::http::HttpError>>> =
+        vec![None; candidates_asc.len()];
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok((idx, Some(res))) = joined
+            && let Some(slot) = fetched.get_mut(idx)
+        {
+            *slot = Some(res);
+        }
+    }
+
+    let mut distinct = Vec::new();
+    let mut last_kept_etag: Option<String> = None;
+    let mut last_kept_bytes: Option<Vec<u8>> = None;
+
+    for (idx, rel) in candidates_asc.iter().enumerate() {
+        let Some(res) = fetched.get_mut(idx).and_then(Option::take) else {
+            continue;
+        };
+        let Ok(resp) = res else {
+            continue;
+        };
+        if resp.status == 403 {
+            return Err(
+                "Acesso bloqueado pelo proxy/firewall (HTTP 403). Verifique User-Agent compatível ou políticas da rede."
+                    .to_owned(),
+            );
+        }
+        if !(200..300).contains(&resp.status) || resp.body.is_empty() {
+            continue;
+        }
+        if resp.body.len() < 16_000 {
+            let Ok(img) = image::load_from_memory(&resp.body) else {
+                continue;
+            };
+            if is_esri_placeholder_image(&img.to_rgba8(), resp.body.len()) {
+                continue;
+            }
+        }
+        let same_etag =
+            last_kept_etag.is_some() && resp.etag.is_some() && resp.etag == last_kept_etag;
+        let same_bytes = last_kept_bytes.as_deref() == Some(resp.body.as_slice());
+        if same_etag || same_bytes {
+            continue;
+        }
+        distinct.push(rel.release_num);
+        last_kept_etag = resp.etag;
+        last_kept_bytes = Some(resp.body);
+    }
+
+    Ok(distinct)
 }
 
 async fn fetch_geocode(
@@ -2009,5 +2205,247 @@ mod tests {
             saw_auto_offline,
             "falhas reais de transporte devem continuar ativando AutoOffline"
         );
+    }
+
+    fn colored_png_bytes(rgba: [u8; 4]) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba));
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    }
+
+    fn placeholder_png_bytes() -> Vec<u8> {
+        let mut img = image::RgbaImage::from_pixel(256, 256, image::Rgba([204, 204, 204, 255]));
+        for y in 120..136 {
+            for x in 40..216 {
+                if (x + y) % 5 == 0 {
+                    img.put_pixel(x, y, image::Rgba([130, 130, 130, 255]));
+                }
+            }
+        }
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    }
+
+    fn mk_release(num: u32, date_iso: &str, base_url: &str) -> WaybackRelease {
+        WaybackRelease {
+            release_num: num,
+            date_iso: date_iso.to_owned(),
+            date_br: date_iso.to_owned(),
+            title: format!("Wayback {date_iso}"),
+            tile_url_template: format!("{base_url}/tile/{num}/{{z}}/{{y}}/{{x}}"),
+            metadata_layer_url: None,
+        }
+    }
+
+    fn wait_for_local_changes(mgr: &TileManager) -> (TileCoord, Vec<u32>, Option<String>) {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if let Some(TileEvent::WaybackLocalChangesReady {
+                coord,
+                release_nums,
+                error,
+            }) = mgr.recv_timeout(Duration::from_millis(200))
+            {
+                return (coord, release_nums, error);
+            }
+        }
+        panic!("timeout aguardando WaybackLocalChangesReady");
+    }
+
+    #[test]
+    fn wayback_alteracoes_locais_respeita_ordem_cronologica_select_e_deduplica_bytes() {
+        let img_a = colored_png_bytes([10, 120, 40, 255]);
+        let img_b = colored_png_bytes([210, 180, 60, 255]);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = rt.spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let img_a = img_a.clone();
+                let img_b = img_b.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (ct, body): (&str, Vec<u8>) = if path.starts_with("/tilemap/") {
+                        let json = match path {
+                            p if p.starts_with("/tilemap/200/") => {
+                                r#"{"data":[1],"select":[900]}"#
+                            }
+                            p if p.starts_with("/tilemap/900/") => r#"{"data":[1]}"#,
+                            p if p.starts_with("/tilemap/300/") => r#"{"data":[1]}"#,
+                            p if p.starts_with("/tilemap/500/") => r#"{"data":[1],"select":[10]}"#,
+                            p if p.starts_with("/tilemap/10/") => r#"{"data":[1]}"#,
+                            _ => r#"{"data":[0]}"#,
+                        };
+                        ("application/json", json.as_bytes().to_vec())
+                    } else if path.starts_with("/tile/900/") {
+                        ("image/png", img_b)
+                    } else {
+                        ("image/png", img_a)
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let releases = vec![
+            mk_release(10, "2014-02-20", &base),
+            mk_release(500, "2018-05-01", &base),
+            mk_release(300, "2020-06-10", &base),
+            mk_release(900, "2022-08-15", &base),
+            mk_release(200, "2025-01-10", &base),
+        ];
+
+        let mgr = TileManager::spawn(
+            &ManagerConfig {
+                cache_path: None,
+                max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
+                manual_offline: false,
+                network: NetworkConfig {
+                    proxy_mode: crate::http::ProxyMode::Direct,
+                    ..NetworkConfig::default()
+                },
+            },
+            None,
+        )
+        .unwrap();
+
+        let coord = TileCoord::new(15, 12000, 18000);
+        mgr.query_wayback_local_changes_with_base(releases, coord, &format!("{base}/tilemap"));
+        let (got_coord, nums, err) = wait_for_local_changes(&mgr);
+        assert_eq!(got_coord, coord);
+        assert_eq!(err, None);
+        assert_eq!(nums, vec![10, 900]);
+
+        task.abort();
+        drop(rt);
+    }
+
+    #[test]
+    fn wayback_alteracoes_locais_recua_zoom_pai_e_descarta_placeholder_e_nao_cacheia_403() {
+        let dir = std::env::temp_dir().join("rustmaps_test_wb_local_v2");
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("cache.sqlite");
+
+        let real_png = colored_png_bytes([40, 150, 70, 255]);
+        let placeholder_png = placeholder_png_bytes();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let force_403 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let force_403_srv = Arc::clone(&force_403);
+        let task = rt.spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let real_png = real_png.clone();
+                let placeholder_png = placeholder_png.clone();
+                let force_403_srv = Arc::clone(&force_403_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    if force_403_srv.load(Ordering::SeqCst) {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        return;
+                    }
+                    let (ct, body): (&str, Vec<u8>) = if path.starts_with("/tilemap/") {
+                        let json = if path.contains("/19/") {
+                            r#"{"data":[0]}"#
+                        } else {
+                            r#"{"data":[1]}"#
+                        };
+                        ("application/json", json.as_bytes().to_vec())
+                    } else if path.starts_with("/tile/20/") {
+                        ("image/png", placeholder_png)
+                    } else {
+                        ("image/png", real_png)
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let releases = vec![
+            mk_release(10, "2014-02-20", &base),
+            mk_release(20, "2022-08-15", &base),
+        ];
+
+        let mgr = TileManager::spawn(
+            &ManagerConfig {
+                cache_path: Some(db_path.clone()),
+                max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
+                manual_offline: false,
+                network: NetworkConfig {
+                    proxy_mode: crate::http::ProxyMode::Direct,
+                    ..NetworkConfig::default()
+                },
+            },
+            None,
+        )
+        .unwrap();
+
+        let coord_19 = TileCoord::new(19, 1000, 2000);
+        mgr.query_wayback_local_changes_with_base(
+            releases.clone(),
+            coord_19,
+            &format!("{base}/tilemap"),
+        );
+        let (_, nums, err) = wait_for_local_changes(&mgr);
+        assert_eq!(err, None);
+        assert_eq!(nums, vec![10]);
+
+        // Em HTTP 403 para outra coordenada, não deve retornar todas as releases nem gravar no cache.
+        force_403.store(true, Ordering::SeqCst);
+        let coord_403 = TileCoord::new(15, 500, 500);
+        mgr.query_wayback_local_changes_with_base(releases, coord_403, &format!("{base}/tilemap"));
+        let (_, nums_403, err_403) = wait_for_local_changes(&mgr);
+        assert_eq!(nums_403, [] as [u32; 0]);
+        assert!(err_403.is_some());
+        drop(mgr);
+
+        let cache = TileCache::open(&db_path).unwrap();
+        assert!(cache.get_kv("wb_local_v2:15:500:500").unwrap().is_none());
+
+        task.abort();
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
