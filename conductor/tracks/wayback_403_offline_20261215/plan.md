@@ -35,9 +35,9 @@
   - [x] Centralizar todas as novas strings PT-BR (e atualizar `SETTINGS_NET_TESTING`) em `crates/rm_app/src/strings.rs`; evoluir `WaybackState` em `crates/rm_app/src/wayback_ui.rs` (`catalog_error`, `blocked_error`, ações de retorno `WaybackBarAction`) e conectar os eventos `SourceAccessBlocked`, `TileReady` e `WaybackCatalogReady` em `crates/rm_app/src/app.rs`.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
 
-- [~] Task: Incrementar versão PATCH e validar todos os portões de qualidade e orçamento de release
-  - [ ] Incrementar a versão PATCH em `Cargo.toml`, sincronizar `wix/main.wxs`, registrar as mudanças em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
-  - [ ] Executar suíte completa de verificação: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
-  - [ ] Validar aderência completa a todos os critérios de aceite da `spec.md`.
+- [x] Task: Incrementar versão PATCH e validar todos os portões de qualidade e orçamento de release (8eaad4f)
+  - [x] Incrementar a versão PATCH em `Cargo.toml`, sincronizar `wix/main.wxs`, registrar as mudanças em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
+  - [x] Executar suíte completa de verificação: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
+  - [x] Validar aderência completa a todos os critérios de aceite da `spec.md`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
