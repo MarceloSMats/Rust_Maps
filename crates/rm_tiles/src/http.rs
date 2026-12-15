@@ -535,12 +535,7 @@ impl HttpClient {
                 && let Some(session) = &self.winhttp
             {
                 return self
-                    .run_winhttp(
-                        Arc::clone(session),
-                        url,
-                        if_none_match,
-                        user_agent_override,
-                    )
+                    .run_winhttp(Arc::clone(session), url, if_none_match, user_agent_override)
                     .await;
             }
             return self
@@ -557,12 +552,7 @@ impl HttpClient {
                 #[cfg(windows)]
                 if let Some(session) = &self.winhttp {
                     return self
-                        .run_winhttp(
-                            Arc::clone(session),
-                            url,
-                            if_none_match,
-                            user_agent_override,
-                        )
+                        .run_winhttp(Arc::clone(session), url, if_none_match, user_agent_override)
                         .await;
                 }
                 self.run_reqwest(url, if_none_match, user_agent_override)
@@ -594,12 +584,7 @@ impl HttpClient {
             && let Some(session) = &self.winhttp
         {
             return self
-                .run_winhttp(
-                    Arc::clone(session),
-                    url,
-                    if_none_match,
-                    user_agent_override,
-                )
+                .run_winhttp(Arc::clone(session), url, if_none_match, user_agent_override)
                 .await;
         }
 
@@ -616,12 +601,7 @@ impl HttpClient {
                     return Err(req_err);
                 };
                 match self
-                    .run_winhttp(
-                        Arc::clone(session),
-                        url,
-                        if_none_match,
-                        user_agent_override,
-                    )
+                    .run_winhttp(Arc::clone(session), url, if_none_match, user_agent_override)
                     .await
                 {
                     Ok(win_resp) => {
@@ -1228,7 +1208,8 @@ mod tests {
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.write_all(body);
                 } else {
-                    let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let resp =
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                     let _ = stream.write_all(resp.as_bytes());
                 }
             }
@@ -1269,7 +1250,8 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _ = read_request_headers(&mut stream);
                 hits_srv.fetch_add(1, Ordering::SeqCst);
-                let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let resp =
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 let _ = stream.write_all(resp.as_bytes());
             }
         });
@@ -1326,7 +1308,8 @@ mod tests {
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.write_all(body);
                 } else {
-                    let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let resp =
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                     let _ = stream.write_all(resp.as_bytes());
                 }
             }
