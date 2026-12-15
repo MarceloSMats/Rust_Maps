@@ -145,7 +145,12 @@ fn normalize_wayback_tile_url(raw: &str, release_num: u32) -> String {
             "https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/{release_num}/{{z}}/{{y}}/{{x}}"
         );
     }
-    trimmed
+    let secure = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        format!("https://{}", &trimmed[7..])
+    } else {
+        trimmed.to_owned()
+    };
+    secure
         .replace("{level}", "{z}")
         .replace("{row}", "{y}")
         .replace("{col}", "{x}")
@@ -237,5 +242,33 @@ mod tests {
         let (present_empty, prev_empty) = parse_tilemap_response(r#"{"data":[0]}"#);
         assert!(!present_empty);
         assert_eq!(prev_empty, None);
+    }
+
+    #[test]
+    fn normaliza_http_legado_para_https() {
+        let lower = normalize_wayback_tile_url(
+            "http://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/{level}/{row}/{col}",
+            10,
+        );
+        assert!(lower.starts_with("https://"));
+        assert!(lower.ends_with("/10/{z}/{y}/{x}"));
+
+        let upper = normalize_wayback_tile_url(
+            "HTTP://wayback.maptiles.arcgis.com/tile/10/{level}/{row}/{col}",
+            10,
+        );
+        assert_eq!(
+            upper,
+            "https://wayback.maptiles.arcgis.com/tile/10/{z}/{y}/{x}"
+        );
+
+        let already_https = normalize_wayback_tile_url(
+            "https://wayback.maptiles.arcgis.com/tile/10/{level}/{row}/{col}",
+            10,
+        );
+        assert_eq!(
+            already_https,
+            "https://wayback.maptiles.arcgis.com/tile/10/{z}/{y}/{x}"
+        );
     }
 }
