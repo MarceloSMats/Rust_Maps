@@ -867,7 +867,7 @@ fn classify_reqwest_error(err: &reqwest::Error) -> HttpError {
     HttpError::new(HttpErrorKind::Other, format!("Erro de rede: {chain}"))
 }
 
-/// Executa uma bateria rápida de testes contra Esri, Sentinel-2 e OpenStreetMap.
+/// Executa uma bateria rápida de testes contra Esri, Esri Wayback, Sentinel-2 e OpenStreetMap.
 #[must_use]
 pub fn run_connectivity_diagnostics(config: &NetworkConfig) -> ConnectivityReport {
     let system_proxy_summary = detect_system_proxy_summary();
@@ -878,6 +878,10 @@ pub fn run_connectivity_diagnostics(config: &NetworkConfig) -> ConnectivityRepor
         (
             "Esri Satélite (World Imagery)",
             "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/0/0/0",
+        ),
+        (
+            "Esri Wayback (Imagens Históricas)",
+            "https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/0/0/0",
         ),
         (
             "EOX Sentinel-2 Cloudless",
@@ -989,6 +993,18 @@ fn build_diagnostic_suggestion(
     {
         return Some(
             "Falha de certificado TLS (inspeção HTTPS corporativa). Selecione o arquivo .pem/.crt da CA da empresa, mude o motor para WinHTTP ou habilite 'Ignorar erros TLS' nas opções avançadas."
+                .to_owned(),
+        );
+    }
+    let any_ok = items.iter().any(|i| i.ok);
+    let failed_only_wayback_403 = any_ok
+        && items.iter().filter(|i| !i.ok).all(|i| {
+            i.error_kind == Some(HttpErrorKind::HttpStatus(403))
+                && i.url.contains("wayback.maptiles.arcgis.com")
+        });
+    if failed_only_wayback_403 {
+        return Some(
+            "Os mapas base respondem normalmente, mas o serviço Esri Wayback foi bloqueado pelo proxy/firewall (HTTP 403). Solicite à TI a liberação do domínio wayback.maptiles.arcgis.com ou teste com User-Agent compatível com navegador."
                 .to_owned(),
         );
     }
@@ -1331,5 +1347,63 @@ mod tests {
 
         server.join().unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn diagnostic_suggestion_identifies_wayback_only_403() {
+        let items = vec![
+            ConnectivityCheckItem {
+                name: "Esri Satélite (World Imagery)".to_owned(),
+                url: "https://services.arcgisonline.com/...".to_owned(),
+                ok: true,
+                detail: "HTTP 200".to_owned(),
+                latency_ms: 40,
+                backend: Some("WinHTTP".to_owned()),
+                error_kind: None,
+            },
+            ConnectivityCheckItem {
+                name: "Esri Wayback (Imagens Históricas)".to_owned(),
+                url: "https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/0/0/0".to_owned(),
+                ok: false,
+                detail: "Servidor/proxy retornou HTTP 403".to_owned(),
+                latency_ms: 35,
+                backend: Some("WinHTTP".to_owned()),
+                error_kind: Some(HttpErrorKind::HttpStatus(403)),
+            },
+        ];
+
+        let suggestion = build_diagnostic_suggestion(&items, &NetworkConfig::default())
+            .expect("deve gerar sugestão para bloqueio parcial do Wayback");
+        assert!(suggestion.contains("wayback.maptiles.arcgis.com"));
+        assert!(suggestion.contains("User-Agent"));
+    }
+
+    #[test]
+    fn diagnostic_suggestion_generic_when_all_403() {
+        let items = vec![
+            ConnectivityCheckItem {
+                name: "Esri Satélite (World Imagery)".to_owned(),
+                url: "https://services.arcgisonline.com/...".to_owned(),
+                ok: false,
+                detail: "HTTP 403".to_owned(),
+                latency_ms: 20,
+                backend: Some("WinHTTP".to_owned()),
+                error_kind: Some(HttpErrorKind::HttpStatus(403)),
+            },
+            ConnectivityCheckItem {
+                name: "Esri Wayback (Imagens Históricas)".to_owned(),
+                url: "https://wayback.maptiles.arcgis.com/...".to_owned(),
+                ok: false,
+                detail: "HTTP 403".to_owned(),
+                latency_ms: 25,
+                backend: Some("WinHTTP".to_owned()),
+                error_kind: Some(HttpErrorKind::HttpStatus(403)),
+            },
+        ];
+
+        let suggestion = build_diagnostic_suggestion(&items, &NetworkConfig::default())
+            .expect("deve gerar sugestão genérica para 403");
+        assert!(suggestion.contains("Compatível com navegador"));
+        assert!(!suggestion.contains("wayback.maptiles.arcgis.com"));
     }
 }
