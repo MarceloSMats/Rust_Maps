@@ -28,7 +28,7 @@
 
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
-## Fase 3: Feedback na Barra Wayback (`rm_app`), Versionamento e Verificação Final
+## Fase 3: Feedback na Barra Wayback (`rm_app`), Versionamento e Verificação Final [checkpoint: 8eaad4f]
 
 - [x] Task: Integrar aviso de bloqueio `HTTP 403`, tratamento de erro de catálogo e ações rápidas na barra Wayback (`rm_app`) (7cd7ed8)
   - [x] Escrever testes headless (`egui::Context`, limpando `out.textures_delta.clear()`) em `crates/rm_app/src/app.rs` (e `wayback_ui.rs`) validando: (a) recebimento de `TileEvent::SourceAccessBlocked` para a release Wayback ativa exibe o aviso de bloqueio na barra Wayback mantendo `connectivity == ConnectivityMode::Online`, e o aviso é limpo ao receber `TileReady` ou voltar à **Imagem atual**; (b) recebimento de `TileEvent::WaybackCatalogReady { releases: Err(_), .. }` armazena a mensagem de erro, libera nova tentativa (`catalog_requested == false`) e exibe o botão **Tentar novamente**; (c) renderização headless da barra flutuante com erro de bloqueio e botões **Tentar novamente** e **Configurar rede**.
@@ -40,9 +40,9 @@
   - [x] Executar suíte completa de verificação: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
   - [x] Validar aderência completa a todos os critérios de aceite da `spec.md`.
 
-- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
-## Fase 4: Filtro Real de Datas com Mudança Visual por Localização e Zoom (`Wayback`)
+## Fase 4: Filtro Real de Datas com Mudança Visual por Localização e Zoom (`Wayback`) [checkpoint: a72640e]
 
 - [x] Task: Implementar caminhada cronológica no `tilemap`, fallback de zoom pai, deduplicação por conteúdo real do tile e cache `v2` (`rm_tiles/src/manager.rs`) (5b527e7)
   - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` validando: (a) ordem cronológica correta (não numérica por `release_num`), salto via `select` e deduplicação por bytes reais do tile mantendo apenas datas com mudança visual; (b) recuo automático até 3 níveis ancestrais quando zoom alto não tem cobertura, descarte de placeholder ArcGIS e retorno de erro em `HTTP 403` sem fallback global nem gravação em cache.
@@ -54,7 +54,7 @@
   - [x] Adicionar strings em `crates/rm_app/src/strings.rs`, atualizar `WaybackState` em `crates/rm_app/src/wayback_ui.rs` (`Default` com `only_local_changes: true`, debounce 350 ms, `trigger_local_changes_query`, `apply_local_changes`, contador e banner de erro local) e conectar em `crates/rm_app/src/app.rs`.
   - [x] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
 
-- [~] Task: Atualizar `CHANGELOG.md`, revalidar todos os portões de qualidade/orçamento (`0.9.2-rc.1`) e Checkpoint Final
-  - [ ] Registrar o filtro real de datas Wayback em `CHANGELOG.md` sob `[0.9.2-rc.1]`.
-  - [ ] Executar suíte completa: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
-  - [ ] Realizar verificação e checkpoint final com o usuário e concluir o track (`workflow.md`).
+- [x] Task: Atualizar `CHANGELOG.md`, revalidar todos os portões de qualidade/orçamento (`0.9.2-rc.1`) e Checkpoint Final (5fbddfc)
+  - [x] Registrar o filtro real de datas Wayback em `CHANGELOG.md` sob `[0.9.2-rc.1]`.
+  - [x] Executar suíte completa: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
+  - [x] Realizar verificação e checkpoint final com o usuário e concluir o track (`workflow.md`).
