@@ -49,12 +49,12 @@
   - [x] Atualizar `TileEvent::WaybackLocalChangesReady`, `ManagerCmd::QueryWaybackLocalChanges`, `handle_wayback_local_changes` (`wb_local_v2`) e implementar `compute_wayback_local_changes` / `walk_wayback_tilemap` / `deduplicate_wayback_candidates`.
   - [x] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy --workspace --all-targets -- -D warnings`.
 
-- [~] Task: Ativar filtro local por padrão, debounce por zoom/pan, guarda de resposta obsoleta e contador de datas (`rm_app`)
-  - [~] Escrever teste headless (Red) em `crates/rm_app/src/app.rs` validando: `only_local_changes == true` por padrão, filtragem exibindo contador de datas distintas, descarte de resposta para coordenada obsoleta e exibição de aviso/ações em erro de filtro local mantendo status `Online`.
-  - [ ] Adicionar strings em `crates/rm_app/src/strings.rs`, atualizar `WaybackState` em `crates/rm_app/src/wayback_ui.rs` (`Default` com `only_local_changes: true`, debounce 350 ms, `trigger_local_changes_query`, `apply_local_changes`, contador e banner de erro local) e conectar em `crates/rm_app/src/app.rs`.
-  - [ ] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
+- [x] Task: Ativar filtro local por padrão, debounce por zoom/pan, guarda de resposta obsoleta e contador de datas (`rm_app`) (a72640e)
+  - [x] Escrever teste headless (Red) em `crates/rm_app/src/app.rs` validando: `only_local_changes == true` por padrão, filtragem exibindo contador de datas distintas, descarte de resposta para coordenada obsoleta e exibição de aviso/ações em erro de filtro local mantendo status `Online`.
+  - [x] Adicionar strings em `crates/rm_app/src/strings.rs`, atualizar `WaybackState` em `crates/rm_app/src/wayback_ui.rs` (`Default` com `only_local_changes: true`, debounce 350 ms, `trigger_local_changes_query`, `apply_local_changes`, contador e banner de erro local) e conectar em `crates/rm_app/src/app.rs`.
+  - [x] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
 
-- [ ] Task: Atualizar `CHANGELOG.md`, revalidar todos os portões de qualidade/orçamento (`0.9.2-rc.1`) e Checkpoint Final
+- [~] Task: Atualizar `CHANGELOG.md`, revalidar todos os portões de qualidade/orçamento (`0.9.2-rc.1`) e Checkpoint Final
   - [ ] Registrar o filtro real de datas Wayback em `CHANGELOG.md` sob `[0.9.2-rc.1]`.
   - [ ] Executar suíte completa: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
   - [ ] Realizar verificação e checkpoint final com o usuário e concluir o track (`workflow.md`).
