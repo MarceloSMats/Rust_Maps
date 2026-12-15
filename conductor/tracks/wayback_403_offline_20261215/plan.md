@@ -41,3 +41,20 @@
   - [x] Validar aderência completa a todos os critérios de aceite da `spec.md`.
 
 - [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+
+## Fase 4: Filtro Real de Datas com Mudança Visual por Localização e Zoom (`Wayback`)
+
+- [ ] Task: Implementar caminhada cronológica no `tilemap`, fallback de zoom pai, deduplicação por conteúdo real do tile e cache `v2` (`rm_tiles/src/manager.rs`)
+  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` validando: (a) ordem cronológica correta (não numérica por `release_num`), salto via `select` e deduplicação por bytes reais do tile mantendo apenas datas com mudança visual; (b) recuo automático até 3 níveis ancestrais quando zoom alto não tem cobertura, descarte de placeholder ArcGIS e retorno de erro em `HTTP 403` sem fallback global nem gravação em cache.
+  - [ ] Atualizar `TileEvent::WaybackLocalChangesReady`, `ManagerCmd::QueryWaybackLocalChanges`, `handle_wayback_local_changes` (`wb_local_v2`) e implementar `compute_wayback_local_changes` / `walk_wayback_tilemap` / `deduplicate_wayback_candidates`.
+  - [ ] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy --workspace --all-targets -- -D warnings`.
+
+- [ ] Task: Ativar filtro local por padrão, debounce por zoom/pan, guarda de resposta obsoleta e contador de datas (`rm_app`)
+  - [ ] Escrever teste headless (Red) em `crates/rm_app/src/app.rs` validando: `only_local_changes == true` por padrão, filtragem exibindo contador de datas distintas, descarte de resposta para coordenada obsoleta e exibição de aviso/ações em erro de filtro local mantendo status `Online`.
+  - [ ] Adicionar strings em `crates/rm_app/src/strings.rs`, atualizar `WaybackState` em `crates/rm_app/src/wayback_ui.rs` (`Default` com `only_local_changes: true`, debounce 350 ms, `trigger_local_changes_query`, `apply_local_changes`, contador e banner de erro local) e conectar em `crates/rm_app/src/app.rs`.
+  - [ ] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
+
+- [ ] Task: Atualizar `CHANGELOG.md`, revalidar todos os portões de qualidade/orçamento (`0.9.2-rc.1`) e Checkpoint Final
+  - [ ] Registrar o filtro real de datas Wayback em `CHANGELOG.md` sob `[0.9.2-rc.1]`.
+  - [ ] Executar suíte completa: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
+  - [ ] Realizar verificação e checkpoint final com o usuário e concluir o track (`workflow.md`).
