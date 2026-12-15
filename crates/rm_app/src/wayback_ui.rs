@@ -10,6 +10,15 @@ use rm_crs::TileCoord;
 use rm_tiles::{SourceCategory, TileManager, TileScheme, TileSource, WaybackRelease};
 use std::collections::HashSet;
 
+/// Ação retornada pela barra flutuante do Wayback para a janela principal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaybackBarAction {
+    #[default]
+    None,
+    RetryRelease,
+    OpenNetworkSettings,
+}
+
 /// Estado da linha do tempo histórica do Wayback.
 #[derive(Debug, Default)]
 #[allow(clippy::struct_excessive_bools)]
@@ -18,7 +27,9 @@ pub struct WaybackState {
     pub releases: Vec<WaybackRelease>,
     pub catalog_loading: bool,
     pub catalog_requested: bool,
+    pub catalog_error: Option<String>,
     pub active_release_num: Option<u32>,
+    pub blocked_error: Option<String>,
     pub only_local_changes: bool,
     pub local_change_releases: Option<HashSet<u32>>,
     pub last_local_tile: Option<(u8, u32, u32)>,
@@ -42,7 +53,67 @@ impl WaybackState {
         if let Some(m) = mgr {
             self.catalog_requested = true;
             self.catalog_loading = true;
+            self.catalog_error = None;
             m.load_wayback_catalog(false);
+        }
+    }
+
+    /// Atualiza a release selecionada e limpa o aviso de bloqueio anterior.
+    pub fn set_active_release(&mut self, release_num: Option<u32>) {
+        if self.active_release_num != release_num || release_num.is_none() {
+            self.blocked_error = None;
+        }
+        self.active_release_num = release_num;
+    }
+
+    /// Retorna o `source_id` correspondente à release Wayback ativa, se houver.
+    #[must_use]
+    pub fn active_source_id(&self) -> Option<String> {
+        self.active_release_num
+            .map(|num| format!("esri-wayback-{num}"))
+    }
+
+    /// Aplica o resultado do carregamento do catálogo Wayback, liberando nova tentativa em falha.
+    pub fn apply_catalog_result(&mut self, releases: Result<Vec<WaybackRelease>, String>) {
+        self.catalog_loading = false;
+        match releases {
+            Ok(list) if !list.is_empty() => {
+                self.releases = list;
+                self.catalog_error = None;
+                self.catalog_requested = true;
+            }
+            Ok(_) => {
+                self.catalog_requested = false;
+                self.catalog_error = Some(strings::WAYBACK_NO_RELEASES.to_owned());
+            }
+            Err(err) => {
+                self.catalog_requested = false;
+                self.catalog_error = Some(err);
+            }
+        }
+    }
+
+    /// Solicita novamente o catálogo Wayback ignorando falha anterior.
+    pub fn retry_catalog(&mut self, mgr: Option<&TileManager>) {
+        self.catalog_error = None;
+        if let Some(m) = mgr {
+            self.catalog_requested = true;
+            self.catalog_loading = true;
+            m.load_wayback_catalog(true);
+        }
+    }
+
+    /// Registra erro de acesso bloqueado (HTTP 403) se corresponder à release ativa.
+    pub fn note_source_blocked(&mut self, source_id: &str, detail: String) {
+        if self.active_source_id().as_deref() == Some(source_id) {
+            self.blocked_error = Some(detail);
+        }
+    }
+
+    /// Limpa o aviso de bloqueio quando a release ativa volta a entregar tiles.
+    pub fn clear_blocked_if_matches(&mut self, source_id: &str) {
+        if self.active_source_id().as_deref() == Some(source_id) {
+            self.blocked_error = None;
         }
     }
 
@@ -101,9 +172,9 @@ impl WaybackState {
         palette: &Palette,
         mgr: Option<&TileManager>,
         center_tile: TileCoord,
-    ) {
+    ) -> WaybackBarAction {
         if !self.panel_open {
-            return;
+            return WaybackBarAction::None;
         }
         self.ensure_catalog_loaded(mgr);
 
@@ -119,6 +190,7 @@ impl WaybackState {
             }
         }
 
+        let mut action = WaybackBarAction::None;
         Area::new(egui::Id::unique("rm_wayback_timeline"))
             .order(Order::Foreground)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -48.0))
@@ -132,9 +204,45 @@ impl WaybackState {
                     .show(ui, |ui| {
                         self.draw_header_row(ui, palette, mgr, center_tile);
                         ui.add_space(4.0);
-                        self.draw_timeline_controls(ui, palette);
+                        action = self.draw_timeline_controls(ui, palette, mgr);
+                        if let Some(detail) = self.blocked_error.clone() {
+                            ui.add_space(4.0);
+                            let block_action = self.draw_blocked_warning_row(ui, &detail);
+                            if block_action != WaybackBarAction::None {
+                                action = block_action;
+                            }
+                        }
                     });
             });
+        action
+    }
+
+    fn draw_blocked_warning_row(&mut self, ui: &mut egui::Ui, detail: &str) -> WaybackBarAction {
+        let mut action = WaybackBarAction::None;
+        let warn = ui.visuals().warn_fg_color;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} {}",
+                    icons::WARNING,
+                    strings::WAYBACK_BLOCKED_HINT
+                ))
+                .small()
+                .color(warn),
+            )
+            .on_hover_text(detail);
+            if ui.small_button(strings::WAYBACK_RETRY).clicked() {
+                self.blocked_error = None;
+                action = WaybackBarAction::RetryRelease;
+            }
+            if ui
+                .small_button(strings::WAYBACK_OPEN_NET_SETTINGS)
+                .clicked()
+            {
+                action = WaybackBarAction::OpenNetworkSettings;
+            }
+        });
+        action
     }
 
     fn draw_header_row(
@@ -177,7 +285,7 @@ impl WaybackState {
                 )
                 .clicked()
             {
-                self.active_release_num = None;
+                self.set_active_release(None);
             }
             if ui
                 .small_button("×")
@@ -189,14 +297,19 @@ impl WaybackState {
         });
     }
 
-    fn draw_timeline_controls(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+    fn draw_timeline_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        mgr: Option<&TileManager>,
+    ) -> WaybackBarAction {
         if self.catalog_loading && self.releases.is_empty() {
             ui.label(
                 RichText::new(strings::WAYBACK_LOADING)
                     .small()
                     .color(palette.muted),
             );
-            return;
+            return WaybackBarAction::None;
         }
 
         let visible: Vec<(u32, String)> = self
@@ -206,12 +319,24 @@ impl WaybackState {
             .collect();
 
         if visible.is_empty() {
-            ui.label(
-                RichText::new(strings::WAYBACK_NO_RELEASES)
-                    .small()
-                    .color(palette.muted),
-            );
-            return;
+            let mut action = WaybackBarAction::None;
+            ui.horizontal(|ui| {
+                let (msg, color) = match &self.catalog_error {
+                    Some(err) => (err.as_str(), ui.visuals().warn_fg_color),
+                    None => (strings::WAYBACK_NO_RELEASES, palette.muted),
+                };
+                ui.label(RichText::new(msg).small().color(color));
+                if ui.small_button(strings::WAYBACK_RETRY).clicked() {
+                    self.retry_catalog(mgr);
+                }
+                if ui
+                    .small_button(strings::WAYBACK_OPEN_NET_SETTINGS)
+                    .clicked()
+                {
+                    action = WaybackBarAction::OpenNetworkSettings;
+                }
+            });
+            return action;
         }
 
         let max_idx = visible.len() - 1;
@@ -226,7 +351,7 @@ impl WaybackState {
                 .clicked()
             {
                 idx = idx.saturating_sub(1);
-                self.active_release_num = Some(visible[idx].0);
+                self.set_active_release(Some(visible[idx].0));
             }
 
             let mut idx_slider = idx;
@@ -238,7 +363,7 @@ impl WaybackState {
                 )
                 .changed()
             {
-                self.active_release_num = Some(visible[idx_slider].0);
+                self.set_active_release(Some(visible[idx_slider].0));
                 idx = idx_slider;
             }
 
@@ -247,7 +372,7 @@ impl WaybackState {
                 .clicked()
             {
                 idx = (idx + 1).min(max_idx);
-                self.active_release_num = Some(visible[idx].0);
+                self.set_active_release(Some(visible[idx].0));
             }
 
             let current_text = self.active_release().map_or_else(
@@ -265,17 +390,18 @@ impl WaybackState {
                         )
                         .clicked()
                     {
-                        self.active_release_num = None;
+                        self.set_active_release(None);
                     }
                     for (rel_num, date_br) in visible.iter().rev() {
                         if ui
                             .selectable_label(self.active_release_num == Some(*rel_num), date_br)
                             .clicked()
                         {
-                            self.active_release_num = Some(*rel_num);
+                            self.set_active_release(Some(*rel_num));
                         }
                     }
                 });
         });
+        WaybackBarAction::None
     }
 }

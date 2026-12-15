@@ -205,7 +205,7 @@ pub const SETTINGS_NET_IGNORE_TLS: &str = "Ignorar erros de certificado TLS (ins
 pub const SETTINGS_NET_IGNORE_TLS_WARN: &str = "Atenção: desativar a verificação TLS reduz a segurança; use apenas se a CA corporativa não puder ser instalada.";
 pub const SETTINGS_NET_APPLY: &str = "Aplicar e reconectar";
 pub const SETTINGS_NET_TEST: &str = "Testar conexão";
-pub const SETTINGS_NET_TESTING: &str = "Testando Esri, Sentinel-2 e OSM…";
+pub const SETTINGS_NET_TESTING: &str = "Testando Esri, Wayback, Sentinel-2 e OSM…";
 pub const SETTINGS_NET_UNSAVED_HINT: &str =
     "Alterações pendentes — clique em \"Aplicar e reconectar\".";
 pub const SETTINGS_NET_LAST_ERR: &str = "Último erro de rede";
@@ -385,6 +385,10 @@ pub const WAYBACK_NO_RELEASES: &str = "Catálogo Wayback indisponível offline."
 pub const WAYBACK_ACTIVE_BADGE: &str = "Wayback";
 pub const WAYBACK_CLOSE: &str = "Fechar linha do tempo";
 pub const LAYERS_WAYBACK_BTN: &str = "Abrir linha do tempo Wayback";
+pub const WAYBACK_RETRY: &str = "Tentar novamente";
+pub const WAYBACK_OPEN_NET_SETTINGS: &str = "Configurar rede";
+pub const WAYBACK_BLOCKED_HINT: &str =
+    "Acesso bloqueado pelo proxy/firewall (HTTP 403) para imagens históricas.";
 
 // Simbologia temática e rótulos (F5)
 pub const SYMBOLOGY_SECTION: &str = "Simbologia";

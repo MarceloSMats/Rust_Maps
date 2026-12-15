@@ -21,7 +21,7 @@ use crate::strings;
 use crate::style_panel::StylePanelState;
 use crate::theme::{self, Accent, Palette, ThemeMode};
 use crate::viewport::{MapRenderParams, MapViewport};
-use crate::wayback_ui::WaybackState;
+use crate::wayback_ui::{WaybackBarAction, WaybackState};
 use crossbeam_channel::{Receiver, Sender};
 use egui::{
     Align, CollapsingHeader, ComboBox, CornerRadius, Frame, Key, Layout, Margin, MenuBar, Panel,
@@ -696,13 +696,24 @@ impl RustMapsApp {
 
         let center_tile =
             lonlat_to_tile(self.viewport.camera.center, self.current_zoom_u8().min(19));
-        self.wayback.draw_floating_bar(
+        match self.wayback.draw_floating_bar(
             ctx,
             map_output.map_rect,
             palette,
             self.tile_manager.as_ref(),
             center_tile,
-        );
+        ) {
+            WaybackBarAction::None => {}
+            WaybackBarAction::RetryRelease => {
+                self.clear_unavailable_tiles();
+            }
+            WaybackBarAction::OpenNetworkSettings => {
+                if self.system_proxy_summary.is_empty() {
+                    self.system_proxy_summary = detect_system_proxy_summary();
+                }
+                self.show_settings_window = true;
+            }
+        }
         self.balloon.show(ctx, &self.workspace);
         self.draw_coord_popup(ctx);
         self.draw_feature_popup(ctx);
@@ -1119,7 +1130,6 @@ impl RustMapsApp {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn drain_tile_events(&mut self) {
         if let Some(rx) = &self.network_test_rx
             && let Ok(report) = rx.try_recv()
@@ -1134,140 +1144,153 @@ impl RustMapsApp {
         let mut fallback_requests = Vec::new();
 
         for ev in events {
-            match ev {
-                TileEvent::TileReady {
-                    source_id,
-                    coord,
-                    width,
-                    height,
-                    rgba,
-                } => {
-                    self.tile_states
-                        .insert((source_id.clone(), coord), TileState::Ready);
-                    self.pending_uploads.push(DecodedTileUpload {
-                        source_id,
-                        coord,
-                        width,
-                        height,
-                        rgba,
-                    });
-                }
-                TileEvent::TileUnavailable { source_id, coord } => {
-                    self.tile_states
-                        .insert((source_id.clone(), coord), TileState::Unavailable);
-                    if !self.has_ready_ancestor(&source_id, coord)
-                        && let Some(src) = self.resolve_active_source(&source_id)
-                    {
-                        // Sobe na cadeia de ancestrais até encontrar um tile que ainda não
-                        // foi solicitado (None) ou que está pendente (Pending). Isso garante
-                        // que sempre haja um ancestral em progresso para servir como fallback
-                        // de zoom digital quando o tile filho é placeholder/indisponível.
-                        let mut cur = coord;
-                        let mut requested = false;
-                        while let Some(parent) = cur.parent() {
-                            if parent.z < src.min_zoom {
-                                break;
-                            }
-                            let pkey = (source_id.clone(), parent);
-                            match self.tile_states.get(&pkey).copied() {
-                                Some(TileState::Ready | TileState::Pending) => {
-                                    // Já existe um ancestral em progresso; não solicitar novamente.
-                                    break;
-                                }
-                                Some(TileState::Unavailable) => {
-                                    // O pai também está indisponível; continuar subindo.
-                                    cur = parent;
-                                }
-                                None => {
-                                    // Nunca solicitado: solicitar como fallback de zoom digital.
-                                    if let std::collections::hash_map::Entry::Vacant(entry) =
-                                        self.tile_states.entry(pkey.clone())
-                                    {
-                                        entry.insert(TileState::Pending);
-                                        fallback_requests.push((src.clone(), parent));
-                                        requested = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        // Se não solicitou nenhum ancestral (todos estão Pending/Ready ou chegou na raiz),
-                        // garantir que a raiz esteja pelo menos Pending como último recurso.
-                        if !requested {
-                            let root = TileCoord::new(0, 0, 0);
-                            let pkey = (source_id.clone(), root);
-                            if !self.tile_states.contains_key(&pkey) {
-                                self.tile_states.insert(pkey.clone(), TileState::Pending);
-                                fallback_requests.push((src.clone(), root));
-                            }
-                        }
-                    }
-                }
-                TileEvent::StatusChanged {
-                    mode,
-                    stats,
-                    last_error,
-                    active_backend,
-                } => {
-                    let recovered = self.connectivity != ConnectivityMode::Online
-                        && mode == ConnectivityMode::Online;
-                    self.connectivity = mode;
-                    self.cache_stats = stats;
-                    self.last_network_error = last_error;
-                    if active_backend.is_some() {
-                        self.active_http_backend = active_backend;
-                    }
-                    if recovered {
-                        self.clear_unavailable_tiles();
-                    }
-                }
-                TileEvent::ImageryMetadataReady {
-                    cache_key: _,
-                    metadata,
-                } => {
-                    if let Some(m) = &metadata
-                        && active_meta_source.as_deref() == Some(m.source_id.as_str())
-                    {
-                        self.current_imagery_meta = metadata;
-                    }
-                }
-                TileEvent::WaybackCatalogReady { releases, .. } => {
-                    self.wayback.catalog_loading = false;
-                    if let Ok(list) = releases
-                        && !list.is_empty()
-                    {
-                        self.wayback.releases = list;
-                    }
-                }
-                TileEvent::WaybackLocalChangesReady { release_nums, .. } => {
-                    self.wayback.local_loading = false;
-                    self.wayback.local_change_releases = Some(release_nums.into_iter().collect());
-                }
-                TileEvent::GeocodeResultsReady {
-                    query,
-                    provider,
-                    results,
-                    from_cache,
-                } => {
-                    self.search_panel
-                        .apply_geocode_event(query, provider, results, from_cache);
-                }
-                TileEvent::SourceAccessBlocked {
-                    source_id,
-                    status,
-                    detail,
-                } => {
-                    tracing::warn!(
-                        "Acesso bloqueado (HTTP {status}) na fonte {source_id}: {detail}"
-                    );
-                }
-            }
+            self.handle_tile_event(ev, active_meta_source.as_deref(), &mut fallback_requests);
         }
 
         if !fallback_requests.is_empty()
             && let Some(mgr) = &self.tile_manager
         {
             mgr.request_tiles(fallback_requests);
+        }
+    }
+
+    fn handle_tile_event(
+        &mut self,
+        ev: TileEvent,
+        active_meta_source: Option<&str>,
+        fallback_requests: &mut Vec<(TileSource, TileCoord)>,
+    ) {
+        match ev {
+            TileEvent::TileReady {
+                source_id,
+                coord,
+                width,
+                height,
+                rgba,
+            } => {
+                self.wayback.clear_blocked_if_matches(&source_id);
+                self.tile_states
+                    .insert((source_id.clone(), coord), TileState::Ready);
+                self.pending_uploads.push(DecodedTileUpload {
+                    source_id,
+                    coord,
+                    width,
+                    height,
+                    rgba,
+                });
+            }
+            TileEvent::TileUnavailable { source_id, coord } => {
+                self.handle_tile_unavailable(&source_id, coord, fallback_requests);
+            }
+            TileEvent::StatusChanged {
+                mode,
+                stats,
+                last_error,
+                active_backend,
+            } => {
+                let recovered = self.connectivity != ConnectivityMode::Online
+                    && mode == ConnectivityMode::Online;
+                self.connectivity = mode;
+                self.cache_stats = stats;
+                self.last_network_error = last_error;
+                if active_backend.is_some() {
+                    self.active_http_backend = active_backend;
+                }
+                if recovered {
+                    self.clear_unavailable_tiles();
+                }
+            }
+            TileEvent::ImageryMetadataReady {
+                cache_key: _,
+                metadata,
+            } => {
+                if let Some(m) = &metadata
+                    && active_meta_source == Some(m.source_id.as_str())
+                {
+                    self.current_imagery_meta = metadata;
+                }
+            }
+            TileEvent::WaybackCatalogReady { releases, .. } => {
+                self.wayback.apply_catalog_result(releases);
+            }
+            TileEvent::WaybackLocalChangesReady { release_nums, .. } => {
+                self.wayback.local_loading = false;
+                self.wayback.local_change_releases = Some(release_nums.into_iter().collect());
+            }
+            TileEvent::GeocodeResultsReady {
+                query,
+                provider,
+                results,
+                from_cache,
+            } => {
+                self.search_panel
+                    .apply_geocode_event(query, provider, results, from_cache);
+            }
+            TileEvent::SourceAccessBlocked {
+                source_id,
+                status,
+                detail,
+            } => {
+                tracing::warn!("Acesso bloqueado (HTTP {status}) na fonte {source_id}: {detail}");
+                self.wayback.note_source_blocked(&source_id, detail);
+            }
+        }
+    }
+
+    fn handle_tile_unavailable(
+        &mut self,
+        source_id: &str,
+        coord: TileCoord,
+        fallback_requests: &mut Vec<(TileSource, TileCoord)>,
+    ) {
+        self.tile_states
+            .insert((source_id.to_owned(), coord), TileState::Unavailable);
+        if !self.has_ready_ancestor(source_id, coord)
+            && let Some(src) = self.resolve_active_source(source_id)
+        {
+            // Sobe na cadeia de ancestrais até encontrar um tile que ainda não
+            // foi solicitado (None) ou que está pendente (Pending). Isso garante
+            // que sempre haja um ancestral em progresso para servir como fallback
+            // de zoom digital quando o tile filho é placeholder/indisponível.
+            let mut cur = coord;
+            let mut requested = false;
+            while let Some(parent) = cur.parent() {
+                if parent.z < src.min_zoom {
+                    break;
+                }
+                let pkey = (source_id.to_owned(), parent);
+                match self.tile_states.get(&pkey).copied() {
+                    Some(TileState::Ready | TileState::Pending) => {
+                        // Já existe um ancestral em progresso; não solicitar novamente.
+                        break;
+                    }
+                    Some(TileState::Unavailable) => {
+                        // O pai também está indisponível; continuar subindo.
+                        cur = parent;
+                    }
+                    None => {
+                        // Nunca solicitado: solicitar como fallback de zoom digital.
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            self.tile_states.entry(pkey.clone())
+                        {
+                            entry.insert(TileState::Pending);
+                            fallback_requests.push((src.clone(), parent));
+                            requested = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            // Se não solicitou nenhum ancestral (todos estão Pending/Ready ou chegou na raiz),
+            // garantir que a raiz esteja pelo menos Pending como último recurso.
+            if !requested {
+                let root = TileCoord::new(0, 0, 0);
+                let pkey = (source_id.to_owned(), root);
+                if !self.tile_states.contains_key(&pkey) {
+                    self.tile_states.insert(pkey.clone(), TileState::Pending);
+                    fallback_requests.push((src.clone(), root));
+                }
+            }
         }
     }
 
@@ -5150,6 +5173,149 @@ mod tests {
             !texts_after
                 .iter()
                 .any(|t| t.contains(strings::STATUS_IMPORTING))
+        );
+    }
+
+    #[test]
+    fn wayback_bloqueio_403_e_erro_catalogo_headless() {
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        app.wayback.panel_open = true;
+        app.wayback.releases = vec![rm_tiles::WaybackRelease {
+            release_num: 10,
+            date_iso: "2014-02-20".to_owned(),
+            date_br: "20/02/2014".to_owned(),
+            title: "World Imagery (Wayback 2014-02-20)".to_owned(),
+            tile_url_template: "https://wayback.maptiles.arcgis.com/tile/10/{z}/{y}/{x}".to_owned(),
+            metadata_layer_url: None,
+        }];
+        app.wayback.set_active_release(Some(10));
+
+        let mut fallback_requests = Vec::new();
+        app.handle_tile_event(
+            TileEvent::SourceAccessBlocked {
+                source_id: "esri-wayback-10".to_owned(),
+                status: 403,
+                detail: "Acesso bloqueado pelo proxy/firewall (HTTP 403).".to_owned(),
+            },
+            None,
+            &mut fallback_requests,
+        );
+        assert_eq!(app.connectivity, ConnectivityMode::Online);
+        assert!(app.wayback.blocked_error.is_some());
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let render_texts = |app: &mut RustMapsApp| -> Vec<String> {
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+                out.textures_delta.clear();
+                texts = collect_shape_texts(&out.shapes);
+            }
+            texts
+        };
+
+        let blocked_texts = render_texts(&mut app);
+        assert!(
+            blocked_texts
+                .iter()
+                .any(|t| t.contains(strings::WAYBACK_BLOCKED_HINT)),
+            "esperado aviso de bloqueio Wayback: {blocked_texts:?}"
+        );
+        assert!(
+            blocked_texts
+                .iter()
+                .any(|t| t.contains(strings::WAYBACK_RETRY)),
+            "esperado botão Tentar novamente: {blocked_texts:?}"
+        );
+        assert!(
+            blocked_texts
+                .iter()
+                .any(|t| t.contains(strings::WAYBACK_OPEN_NET_SETTINGS)),
+            "esperado botão Configurar rede: {blocked_texts:?}"
+        );
+        assert!(
+            blocked_texts
+                .iter()
+                .any(|t| t.contains(strings::STATUS_ONLINE)),
+            "status deve permanecer Online: {blocked_texts:?}"
+        );
+        assert!(
+            !blocked_texts
+                .iter()
+                .any(|t| t.contains(strings::STATUS_OFFLINE_AUTO))
+        );
+
+        app.handle_tile_event(
+            TileEvent::TileReady {
+                source_id: "esri-wayback-10".to_owned(),
+                coord: TileCoord::new(0, 0, 0),
+                width: 1,
+                height: 1,
+                rgba: vec![0, 0, 0, 255],
+            },
+            None,
+            &mut fallback_requests,
+        );
+        assert_eq!(app.wayback.blocked_error, None);
+
+        app.wayback.blocked_error = Some("Erro temporário".to_owned());
+        app.wayback.set_active_release(None);
+        assert_eq!(app.wayback.blocked_error, None);
+    }
+
+    #[test]
+    fn wayback_erro_catalogo_headless() {
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        app.wayback.panel_open = true;
+        app.wayback.releases.clear();
+        app.wayback.catalog_requested = true;
+        app.wayback.catalog_loading = true;
+        let mut fallback_requests = Vec::new();
+        app.handle_tile_event(
+            TileEvent::WaybackCatalogReady {
+                releases: Err("Servidor Wayback retornou HTTP 403".to_owned()),
+                from_cache: false,
+            },
+            None,
+            &mut fallback_requests,
+        );
+        assert!(!app.wayback.catalog_loading);
+        assert!(!app.wayback.catalog_requested);
+        assert_eq!(
+            app.wayback.catalog_error.as_deref(),
+            Some("Servidor Wayback retornou HTTP 403")
+        );
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut cat_texts = Vec::new();
+        for _ in 0..2 {
+            let mut out_cat_err = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+            out_cat_err.textures_delta.clear();
+            cat_texts = collect_shape_texts(&out_cat_err.shapes);
+        }
+        assert!(
+            cat_texts
+                .iter()
+                .any(|t| t.contains("Servidor Wayback retornou HTTP 403")),
+            "esperado erro do catálogo Wayback na barra: {cat_texts:?}"
+        );
+        assert!(
+            cat_texts.iter().any(|t| t.contains(strings::WAYBACK_RETRY)),
+            "esperado botão Tentar novamente no erro do catálogo: {cat_texts:?}"
         );
     }
 }
