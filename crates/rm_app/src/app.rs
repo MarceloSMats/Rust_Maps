@@ -1213,9 +1213,12 @@ impl RustMapsApp {
             TileEvent::WaybackCatalogReady { releases, .. } => {
                 self.wayback.apply_catalog_result(releases);
             }
-            TileEvent::WaybackLocalChangesReady { release_nums, .. } => {
-                self.wayback.local_loading = false;
-                self.wayback.local_change_releases = Some(release_nums.into_iter().collect());
+            TileEvent::WaybackLocalChangesReady {
+                coord,
+                release_nums,
+                error,
+            } => {
+                self.wayback.apply_local_changes(coord, release_nums, error);
             }
             TileEvent::GeocodeResultsReady {
                 query,
@@ -5316,6 +5319,147 @@ mod tests {
         assert!(
             cat_texts.iter().any(|t| t.contains(strings::WAYBACK_RETRY)),
             "esperado botão Tentar novamente no erro do catálogo: {cat_texts:?}"
+        );
+    }
+
+    #[test]
+    fn wayback_alteracoes_locais_padrao_e_filtragem_por_zoom_headless() {
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        assert!(
+            app.wayback.only_local_changes,
+            "filtro de alterações locais deve iniciar ativo por padrão"
+        );
+
+        let mk_rel = |num: u32, date_iso: &str, date_br: &str| rm_tiles::WaybackRelease {
+            release_num: num,
+            date_iso: date_iso.to_owned(),
+            date_br: date_br.to_owned(),
+            title: format!("World Imagery (Wayback {date_iso})"),
+            tile_url_template: format!(
+                "https://wayback.maptiles.arcgis.com/tile/{num}/{{z}}/{{y}}/{{x}}"
+            ),
+            metadata_layer_url: None,
+        };
+        app.wayback.panel_open = true;
+        app.wayback.releases = vec![
+            mk_rel(10, "2014-02-20", "20/02/2014"),
+            mk_rel(20, "2020-06-10", "10/06/2020"),
+            mk_rel(30, "2024-08-15", "15/08/2024"),
+        ];
+
+        let coord = TileCoord::new(14, 6000, 9000);
+        app.wayback.in_flight_local_tile = Some((coord.z, coord.x, coord.y));
+        app.wayback.local_loading = true;
+        let mut fallback_requests = Vec::new();
+        app.handle_tile_event(
+            TileEvent::WaybackLocalChangesReady {
+                coord,
+                release_nums: vec![10, 30],
+                error: None,
+            },
+            None,
+            &mut fallback_requests,
+        );
+        let visible_nums: Vec<u32> = app
+            .wayback
+            .visible_releases()
+            .into_iter()
+            .map(|r| r.release_num)
+            .collect();
+        assert_eq!(visible_nums, vec![10, 30]);
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+            out.textures_delta.clear();
+            texts = collect_shape_texts(&out.shapes);
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("2 datas")),
+            "esperado contador '2 datas' na barra Wayback: {texts:?}"
+        );
+
+        // Resposta para coordenada antiga não deve sobrescrever in_flight_local_tile mais recente.
+        let newer = TileCoord::new(16, 24000, 36000);
+        app.wayback.in_flight_local_tile = Some((newer.z, newer.x, newer.y));
+        app.wayback.local_loading = true;
+        app.handle_tile_event(
+            TileEvent::WaybackLocalChangesReady {
+                coord: TileCoord::new(12, 1500, 2250),
+                release_nums: vec![20],
+                error: None,
+            },
+            None,
+            &mut fallback_requests,
+        );
+        let still_nums: Vec<u32> = app
+            .wayback
+            .visible_releases()
+            .into_iter()
+            .map(|r| r.release_num)
+            .collect();
+        assert_eq!(still_nums, vec![10, 30]);
+    }
+
+    #[test]
+    fn wayback_erro_filtro_local_headless() {
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        app.wayback.panel_open = true;
+        app.wayback.releases = vec![rm_tiles::WaybackRelease {
+            release_num: 10,
+            date_iso: "2014-02-20".to_owned(),
+            date_br: "20/02/2014".to_owned(),
+            title: "World Imagery (Wayback 2014-02-20)".to_owned(),
+            tile_url_template: "https://wayback.maptiles.arcgis.com/tile/10/{z}/{y}/{x}".to_owned(),
+            metadata_layer_url: None,
+        }];
+        let newer = TileCoord::new(16, 24000, 36000);
+        app.wayback.in_flight_local_tile = Some((newer.z, newer.x, newer.y));
+        app.wayback.local_change_releases = None;
+        let mut fallback_requests = Vec::new();
+        app.handle_tile_event(
+            TileEvent::WaybackLocalChangesReady {
+                coord: newer,
+                release_nums: Vec::new(),
+                error: Some("Acesso bloqueado pelo proxy/firewall (HTTP 403).".to_owned()),
+            },
+            None,
+            &mut fallback_requests,
+        );
+        assert_eq!(app.connectivity, ConnectivityMode::Online);
+        assert!(app.wayback.local_error.is_some());
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut err_texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+            out.textures_delta.clear();
+            err_texts = collect_shape_texts(&out.shapes);
+        }
+        assert!(
+            err_texts.iter().any(|t| t.contains(strings::WAYBACK_RETRY)),
+            "esperado botão Tentar novamente no erro de filtro local: {err_texts:?}"
+        );
+        assert!(
+            err_texts
+                .iter()
+                .any(|t| t.contains(strings::WAYBACK_OPEN_NET_SETTINGS)),
+            "esperado botão Configurar rede no erro de filtro local: {err_texts:?}"
         );
     }
 }

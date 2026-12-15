@@ -9,6 +9,9 @@ use egui_phosphor::regular as icons;
 use rm_crs::TileCoord;
 use rm_tiles::{SourceCategory, TileManager, TileScheme, TileSource, WaybackRelease};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+const LOCAL_CHANGES_DEBOUNCE: Duration = Duration::from_millis(350);
 
 /// Ação retornada pela barra flutuante do Wayback para a janela principal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,7 +23,7 @@ pub enum WaybackBarAction {
 }
 
 /// Estado da linha do tempo histórica do Wayback.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct WaybackState {
     pub panel_open: bool,
@@ -33,7 +36,31 @@ pub struct WaybackState {
     pub only_local_changes: bool,
     pub local_change_releases: Option<HashSet<u32>>,
     pub last_local_tile: Option<(u8, u32, u32)>,
+    pub in_flight_local_tile: Option<(u8, u32, u32)>,
+    pub pending_local_tile: Option<(TileCoord, Instant)>,
     pub local_loading: bool,
+    pub local_error: Option<String>,
+}
+
+impl Default for WaybackState {
+    fn default() -> Self {
+        Self {
+            panel_open: false,
+            releases: Vec::new(),
+            catalog_loading: false,
+            catalog_requested: false,
+            catalog_error: None,
+            active_release_num: None,
+            blocked_error: None,
+            only_local_changes: true,
+            local_change_releases: None,
+            last_local_tile: None,
+            in_flight_local_tile: None,
+            pending_local_tile: None,
+            local_loading: false,
+            local_error: None,
+        }
+    }
 }
 
 impl WaybackState {
@@ -117,6 +144,46 @@ impl WaybackState {
         }
     }
 
+    /// Dispara a consulta assíncrona de alterações visuais locais para `coord`.
+    pub fn trigger_local_changes_query(&mut self, mgr: Option<&TileManager>, coord: TileCoord) {
+        if self.releases.is_empty() {
+            return;
+        }
+        if let Some(m) = mgr {
+            self.in_flight_local_tile = Some((coord.z, coord.x, coord.y));
+            self.pending_local_tile = None;
+            self.local_loading = true;
+            self.local_error = None;
+            m.query_wayback_local_changes(self.releases.clone(), coord);
+        }
+    }
+
+    /// Aplica o resultado do filtro de alterações locais, descartando respostas obsoletas.
+    pub fn apply_local_changes(
+        &mut self,
+        coord: TileCoord,
+        release_nums: Vec<u32>,
+        error: Option<String>,
+    ) {
+        let key = (coord.z, coord.x, coord.y);
+        self.local_loading = false;
+        if self
+            .in_flight_local_tile
+            .is_some_and(|expected| expected != key)
+        {
+            self.in_flight_local_tile = None;
+            return;
+        }
+        self.in_flight_local_tile = None;
+        self.last_local_tile = Some(key);
+        if let Some(err) = error {
+            self.local_error = Some(err);
+        } else {
+            self.local_error = None;
+            self.local_change_releases = Some(release_nums.into_iter().collect());
+        }
+    }
+
     /// Retorna a release histórica selecionada no momento, se houver.
     #[must_use]
     pub fn active_release(&self) -> Option<&WaybackRelease> {
@@ -177,17 +244,7 @@ impl WaybackState {
             return WaybackBarAction::None;
         }
         self.ensure_catalog_loaded(mgr);
-
-        if self.only_local_changes {
-            let tile_key = (center_tile.z, center_tile.x, center_tile.y);
-            if self.last_local_tile != Some(tile_key) && !self.local_loading {
-                self.last_local_tile = Some(tile_key);
-                if let Some(m) = mgr {
-                    self.local_loading = true;
-                    m.query_wayback_local_changes(self.releases.clone(), center_tile);
-                }
-            }
-        }
+        self.sync_local_changes_filter(ctx, mgr, center_tile);
 
         let mut action = WaybackBarAction::None;
         Area::new(egui::Id::unique("rm_wayback_timeline"))
@@ -203,7 +260,7 @@ impl WaybackState {
                     .show(ui, |ui| {
                         self.draw_header_row(ui, palette, mgr, center_tile);
                         ui.add_space(4.0);
-                        action = self.draw_timeline_controls(ui, palette, mgr);
+                        action = self.draw_timeline_controls(ui, palette, mgr, center_tile);
                         if let Some(detail) = self.blocked_error.clone() {
                             ui.add_space(4.0);
                             let block_action = self.draw_blocked_warning_row(ui, &detail);
@@ -214,6 +271,39 @@ impl WaybackState {
                     });
             });
         action
+    }
+
+    fn sync_local_changes_filter(
+        &mut self,
+        ctx: &egui::Context,
+        mgr: Option<&TileManager>,
+        center_tile: TileCoord,
+    ) {
+        if !self.only_local_changes || self.releases.is_empty() || self.local_loading {
+            return;
+        }
+        let tile_key = (center_tile.z, center_tile.x, center_tile.y);
+        if self.last_local_tile.is_none() && self.local_error.is_none() {
+            self.trigger_local_changes_query(mgr, center_tile);
+            return;
+        }
+        if self.last_local_tile == Some(tile_key) {
+            self.pending_local_tile = None;
+            return;
+        }
+        if let Some((pending_coord, since)) = self.pending_local_tile
+            && (pending_coord.z, pending_coord.x, pending_coord.y) == tile_key
+        {
+            let elapsed = since.elapsed();
+            if elapsed >= LOCAL_CHANGES_DEBOUNCE {
+                self.trigger_local_changes_query(mgr, center_tile);
+            } else {
+                ctx.request_repaint_after(LOCAL_CHANGES_DEBOUNCE.saturating_sub(elapsed));
+            }
+        } else {
+            self.pending_local_tile = Some((center_tile, Instant::now()));
+            ctx.request_repaint_after(LOCAL_CHANGES_DEBOUNCE);
+        }
     }
 
     fn draw_blocked_warning_row(&mut self, ui: &mut egui::Ui, detail: &str) -> WaybackBarAction {
@@ -265,12 +355,15 @@ impl WaybackState {
             if ui
                 .checkbox(&mut self.only_local_changes, strings::WAYBACK_LOCAL_CHANGES)
                 .changed()
-                && self.only_local_changes
             {
-                self.last_local_tile = Some((center_tile.z, center_tile.x, center_tile.y));
-                if let Some(m) = mgr {
-                    self.local_loading = true;
-                    m.query_wayback_local_changes(self.releases.clone(), center_tile);
+                if self.only_local_changes {
+                    self.last_local_tile = None;
+                    self.local_change_releases = None;
+                    self.local_error = None;
+                    self.trigger_local_changes_query(mgr, center_tile);
+                } else {
+                    self.local_error = None;
+                    self.pending_local_tile = None;
                 }
             }
             if self.local_loading || self.catalog_loading {
@@ -300,6 +393,7 @@ impl WaybackState {
         ui: &mut egui::Ui,
         palette: &Palette,
         mgr: Option<&TileManager>,
+        center_tile: TileCoord,
     ) -> WaybackBarAction {
         if self.catalog_loading && self.releases.is_empty() {
             ui.label(
@@ -310,6 +404,27 @@ impl WaybackState {
             return WaybackBarAction::None;
         }
 
+        if self.only_local_changes
+            && self.local_loading
+            && self.local_change_releases.is_none()
+            && !self.releases.is_empty()
+        {
+            ui.label(
+                RichText::new(strings::WAYBACK_LOCAL_LOADING)
+                    .small()
+                    .color(palette.muted),
+            );
+            return WaybackBarAction::None;
+        }
+
+        if self.only_local_changes
+            && self.local_change_releases.is_none()
+            && let Some(err) = self.local_error.clone()
+            && !self.releases.is_empty()
+        {
+            return self.draw_local_error_row(ui, &err, mgr, center_tile);
+        }
+
         let visible: Vec<(u32, String)> = self
             .visible_releases()
             .into_iter()
@@ -317,24 +432,7 @@ impl WaybackState {
             .collect();
 
         if visible.is_empty() {
-            let mut action = WaybackBarAction::None;
-            ui.horizontal(|ui| {
-                let (msg, color) = match &self.catalog_error {
-                    Some(err) => (err.as_str(), ui.visuals().warn_fg_color),
-                    None => (strings::WAYBACK_NO_RELEASES, palette.muted),
-                };
-                ui.label(RichText::new(msg).small().color(color));
-                if ui.small_button(strings::WAYBACK_RETRY).clicked() {
-                    self.retry_catalog(mgr);
-                }
-                if ui
-                    .small_button(strings::WAYBACK_OPEN_NET_SETTINGS)
-                    .clicked()
-                {
-                    action = WaybackBarAction::OpenNetworkSettings;
-                }
-            });
-            return action;
+            return self.draw_empty_timeline_row(ui, palette, mgr, center_tile);
         }
 
         let max_idx = visible.len() - 1;
@@ -373,33 +471,109 @@ impl WaybackState {
                 self.set_active_release(Some(visible[idx].0));
             }
 
-            let current_text = self.active_release().map_or_else(
-                || strings::WAYBACK_CURRENT_IMG.to_owned(),
-                |r| r.date_br.clone(),
-            );
-            ComboBox::from_id_salt("wayback_release_combo")
-                .selected_text(current_text)
-                .width(120.0)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(
-                            self.active_release_num.is_none(),
-                            strings::WAYBACK_CURRENT_IMG,
-                        )
-                        .clicked()
-                    {
-                        self.set_active_release(None);
-                    }
-                    for (rel_num, date_br) in visible.iter().rev() {
-                        if ui
-                            .selectable_label(self.active_release_num == Some(*rel_num), date_br)
-                            .clicked()
-                        {
-                            self.set_active_release(Some(*rel_num));
-                        }
-                    }
-                });
+            self.draw_release_combobox(ui, &visible);
+
+            let count_text = if visible.len() == 1 {
+                "1 data".to_owned()
+            } else {
+                format!("{} datas", visible.len())
+            };
+            ui.label(RichText::new(count_text).small().color(palette.muted));
         });
         WaybackBarAction::None
+    }
+
+    fn draw_release_combobox(&mut self, ui: &mut egui::Ui, visible: &[(u32, String)]) {
+        let current_text = self.active_release().map_or_else(
+            || strings::WAYBACK_CURRENT_IMG.to_owned(),
+            |r| r.date_br.clone(),
+        );
+        ComboBox::from_id_salt("wayback_release_combo")
+            .selected_text(current_text)
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(
+                        self.active_release_num.is_none(),
+                        strings::WAYBACK_CURRENT_IMG,
+                    )
+                    .clicked()
+                {
+                    self.set_active_release(None);
+                }
+                for (rel_num, date_br) in visible.iter().rev() {
+                    if ui
+                        .selectable_label(self.active_release_num == Some(*rel_num), date_br)
+                        .clicked()
+                    {
+                        self.set_active_release(Some(*rel_num));
+                    }
+                }
+            });
+    }
+
+    fn draw_local_error_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        err: &str,
+        mgr: Option<&TileManager>,
+        center_tile: TileCoord,
+    ) -> WaybackBarAction {
+        let mut action = WaybackBarAction::None;
+        let warn = ui.visuals().warn_fg_color;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{} {err}", icons::WARNING))
+                    .small()
+                    .color(warn),
+            );
+            if ui.small_button(strings::WAYBACK_RETRY).clicked() {
+                self.trigger_local_changes_query(mgr, center_tile);
+            }
+            if ui
+                .small_button(strings::WAYBACK_OPEN_NET_SETTINGS)
+                .clicked()
+            {
+                action = WaybackBarAction::OpenNetworkSettings;
+            }
+        });
+        action
+    }
+
+    fn draw_empty_timeline_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &Palette,
+        mgr: Option<&TileManager>,
+        center_tile: TileCoord,
+    ) -> WaybackBarAction {
+        let mut action = WaybackBarAction::None;
+        ui.horizontal(|ui| {
+            let (msg, color) = if self.releases.is_empty() {
+                match &self.catalog_error {
+                    Some(err) => (err.as_str(), ui.visuals().warn_fg_color),
+                    None => (strings::WAYBACK_NO_RELEASES, palette.muted),
+                }
+            } else if let Some(err) = &self.local_error {
+                (err.as_str(), ui.visuals().warn_fg_color)
+            } else {
+                (strings::WAYBACK_NO_LOCAL_CHANGES, palette.muted)
+            };
+            ui.label(RichText::new(msg).small().color(color));
+            if ui.small_button(strings::WAYBACK_RETRY).clicked() {
+                if self.releases.is_empty() {
+                    self.retry_catalog(mgr);
+                } else {
+                    self.trigger_local_changes_query(mgr, center_tile);
+                }
+            }
+            if ui
+                .small_button(strings::WAYBACK_OPEN_NET_SETTINGS)
+                .clicked()
+            {
+                action = WaybackBarAction::OpenNetworkSettings;
+            }
+        });
+        action
     }
 }

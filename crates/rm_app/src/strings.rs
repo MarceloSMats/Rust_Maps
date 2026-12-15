@@ -389,6 +389,9 @@ pub const WAYBACK_RETRY: &str = "Tentar novamente";
 pub const WAYBACK_OPEN_NET_SETTINGS: &str = "Configurar rede";
 pub const WAYBACK_BLOCKED_HINT: &str =
     "Acesso bloqueado pelo proxy/firewall (HTTP 403) para imagens históricas.";
+pub const WAYBACK_LOCAL_LOADING: &str = "Filtrando datas com alterações neste local…";
+pub const WAYBACK_NO_LOCAL_CHANGES: &str =
+    "Nenhuma data histórica distinta encontrada neste zoom/local.";
 
 // Simbologia temática e rótulos (F5)
 pub const SYMBOLOGY_SECTION: &str = "Simbologia";
