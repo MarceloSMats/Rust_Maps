@@ -2,6 +2,16 @@
 
 Todas as mudanças notáveis deste projeto são documentadas neste arquivo, seguindo o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.9.2-rc.1] — 2026-12-15 (Pré-release)
+
+### Corrigido
+- **Imagens Históricas (Esri Wayback) em redes corporativas (`HTTP 403`):**
+  - Isolamento de respostas `HTTP 403` por fonte no `TileManager`, impedindo que bloqueios de proxy/firewall em `wayback.maptiles.arcgis.com` derrubem todo o aplicativo para o modo `Offline (sem rede)`.
+  - Fallback automático de sessão para `User-Agent` compatível com navegador (`BrowserCompat`) em caso de `HTTP 403` no `HttpClient` (`reqwest` e `WinHTTP`), sem loops de repetição.
+  - Normalização automática de URLs `http://` legadas do catálogo Wayback para `https://`.
+  - Aviso dedicado na barra flutuante do Wayback para bloqueio `HTTP 403` e falhas de catálogo, com botões rápidos **Tentar novamente**, **Configurar rede** e retorno à **Imagem atual**.
+  - Inclusão do endpoint **Esri Wayback (Imagens Históricas)** no diagnóstico de rede com orientação específica para bloqueio parcial `HTTP 403`.
+
 ## [0.9.1-rc.1] — 2026-12-09 (Pré-release)
 
 ### Adicionado
