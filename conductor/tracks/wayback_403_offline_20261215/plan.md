@@ -2,10 +2,10 @@
 
 ## Fase 1: Fallback de `User-Agent` em `HTTP 403`, Normalização HTTPS do Wayback e Diagnóstico de Rede (`rm_tiles`)
 
-- [ ] Task: Normalizar URLs `http://` para `https://` nas releases do Wayback (`rm_tiles/src/wayback.rs`)
-  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/wayback.rs` verificando que `normalize_wayback_tile_url` converte URLs com prefixo `http://` (case-insensitive) para `https://`, mantendo a substituição de `{level}/{row}/{col}` para `{z}/{y}/{x}`.
-  - [ ] Implementar a normalização `http://` → `https://` em `normalize_wayback_tile_url` (`crates/rm_tiles/src/wayback.rs`).
-  - [ ] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles wayback`.
+- [x] Task: Normalizar URLs `http://` para `https://` nas releases do Wayback (`rm_tiles/src/wayback.rs`) (4451a24)
+  - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/wayback.rs` verificando que `normalize_wayback_tile_url` converte URLs com prefixo `http://` (case-insensitive) para `https://`, mantendo a substituição de `{level}/{row}/{col}` para `{z}/{y}/{x}`.
+  - [x] Implementar a normalização `http://` → `https://` em `normalize_wayback_tile_url` (`crates/rm_tiles/src/wayback.rs`).
+  - [x] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles wayback`.
 
 - [ ] Task: Implementar fallback automático de `User-Agent` (`BrowserCompat`) em `HTTP 403` no `HttpClient` (`reqwest` e `WinHTTP`)
   - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` usando servidor TCP local cobrindo: (a) servidor que rejeita `RustMaps/...` com `HTTP 403` e aceita `BrowserCompat` retorna `HTTP 200` em 1 retry e memoriza a preferência de sessão (sem retry extra nas requisições seguintes); (b) servidor que retorna `HTTP 403` para ambos `User-Agent` encerra após no máximo 1 retry sem loop; (c) cliente já configurado com `UserAgentPreset::BrowserCompat` não executa retry duplicado; (d) no Windows, validar o override de `User-Agent` também via `HttpBackend::WinHttp`.
