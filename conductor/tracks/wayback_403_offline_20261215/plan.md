@@ -12,12 +12,12 @@
   - [x] Adicionar `prefer_browser_ua: Arc<AtomicBool>` em `HttpClient` (`crates/rm_tiles/src/http.rs`), suporte a override de `User-Agent` por requisição em `run_reqwest` e em `WinHttpRequestOpts` (`crates/rm_tiles/src/winhttp.rs`), e retry único automático ao receber `HTTP 403` com `UserAgentPreset::RustMaps`.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles http` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
 
-- [ ] Task: Incluir verificação do **Esri Wayback** e diagnóstico de bloqueio parcial em `run_connectivity_diagnostics` (`rm_tiles/src/http.rs`)
-  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` para `build_diagnostic_suggestion` validando: (a) cenário de bloqueio parcial (`Esri Satélite` OK e `Esri Wayback` com `HTTP 403`) sugerindo liberação de `wayback.maptiles.arcgis.com` ou `User-Agent` compatível; (b) cenário onde todos os endpoints retornam `HTTP 403`.
-  - [ ] Adicionar o endpoint **Esri Wayback (Imagens Históricas)** (`https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/0/0/0`) em `run_connectivity_diagnostics` e refinar `build_diagnostic_suggestion`.
-  - [ ] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles`.
+- [x] Task: Incluir verificação do **Esri Wayback** e diagnóstico de bloqueio parcial em `run_connectivity_diagnostics` (`rm_tiles/src/http.rs`) (45e385f)
+  - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` para `build_diagnostic_suggestion` validando: (a) cenário de bloqueio parcial (`Esri Satélite` OK e `Esri Wayback` com `HTTP 403`) sugerindo liberação de `wayback.maptiles.arcgis.com` ou `User-Agent` compatível; (b) cenário onde todos os endpoints retornam `HTTP 403`.
+  - [x] Adicionar o endpoint **Esri Wayback (Imagens Históricas)** (`https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/10/0/0/0`) em `run_connectivity_diagnostics` e refinar `build_diagnostic_suggestion`.
+  - [x] Confirmar passagem com `. .\activate.ps1; cargo test -p rm_tiles`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 2: Isolamento de `HTTP 403` por Fonte no `TileManager` (`rm_tiles`)
 
