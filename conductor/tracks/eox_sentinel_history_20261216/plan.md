@@ -2,11 +2,11 @@
 
 ## Fase 1: Catálogo Histórico `EOX Sentinel-2 Cloudless`, Metadados e `TileManager` (`rm_tiles`)
 
-- [ ] Task: Criar catálogo histórico EOX Sentinel-2 (`eox_history.rs`) e ampliar metadados estáticos (`metadata.rs`)
-  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/eox_history.rs` validando: (a) lista embutida `embedded_eox_sentinel_releases()` ordenada cronologicamente de `2016–2017` (`s2cloudless_3857`) até `2025` (`s2cloudless-2025_3857`), com `TileSource` válidos (`max_zoom = 15`, `TileScheme::Xyz` e atribuição CC BY-NC-SA 4.0); (b) parsing de `WMTSCapabilities.xml` extraindo `s2cloudless_3857`, `s2cloudless-YYYY_3857` e incorporando anos futuros (ex.: `2026`) sem duplicar anos embutidos.
-  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/metadata.rs` validando `static_metadata_for_source` para `s2cloudless_3857` (`"2016–2017"`), `s2cloudless-2025_3857` (`"2025"`) e `id` com prefixo `eox-s2-`.
-  - [ ] Implementar `crates/rm_tiles/src/eox_history.rs` (`EOX_WMTS_CAPABILITIES_URL`, `EOX_HISTORY_KV_CACHE_KEY`, `EoxSentinelRelease`, `embedded_eox_sentinel_releases`, `parse_eox_wmts_capabilities`, `merge_eox_releases`), reexportar em `crates/rm_tiles/src/lib.rs` e atualizar `static_metadata_for_source` em `crates/rm_tiles/src/metadata.rs`.
-  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles eox_history` e `cargo test -p rm_tiles metadata`.
+- [x] Task: Criar catálogo histórico EOX Sentinel-2 (`eox_history.rs`) e ampliar metadados estáticos (`metadata.rs`) (7cfef8a)
+  - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/eox_history.rs` validando: (a) lista embutida `embedded_eox_sentinel_releases()` ordenada cronologicamente de `2016–2017` (`s2cloudless_3857`) até `2025` (`s2cloudless-2025_3857`), com `TileSource` válidos (`max_zoom = 15`, `TileScheme::Xyz` e atribuição CC BY-NC-SA 4.0); (b) parsing de `WMTSCapabilities.xml` extraindo `s2cloudless_3857`, `s2cloudless-YYYY_3857` e incorporando anos futuros (ex.: `2026`) sem duplicar anos embutidos.
+  - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/metadata.rs` validando `static_metadata_for_source` para `s2cloudless_3857` (`"2016–2017"`), `s2cloudless-2025_3857` (`"2025"`) e `id` com prefixo `eox-s2-`.
+  - [x] Implementar `crates/rm_tiles/src/eox_history.rs` (`EOX_WMTS_CAPABILITIES_URL`, `EOX_HISTORY_KV_CACHE_KEY`, `EoxSentinelRelease`, `embedded_eox_sentinel_releases`, `parse_eox_wmts_capabilities`, `merge_eox_releases`), reexportar em `crates/rm_tiles/src/lib.rs` e atualizar `static_metadata_for_source` em `crates/rm_tiles/src/metadata.rs`.
+  - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles eox_history` e `cargo test -p rm_tiles metadata`.
 
 - [ ] Task: Integrar carregamento assíncrono e cache `SQLite` do catálogo EOX no `TileManager` (`rm_tiles/src/manager.rs`)
   - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` usando servidor HTTP local servindo `WMTSCapabilities.xml` (com ano extra `2026`), cobrindo: (a) busca online, merge com lista embutida, emissão de `TileEvent::EoxHistoryCatalogReady { from_cache: false, .. }` e persistência no `SQLite` (`eox_s2_history_v1`); (b) recarga subsequente a partir do cache (`from_cache: true`); (c) comportamento seguro em modo offline/erro sem perder a lista embutida.
