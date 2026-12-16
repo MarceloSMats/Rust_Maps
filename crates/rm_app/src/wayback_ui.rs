@@ -7,7 +7,10 @@ use egui::{
 };
 use egui_phosphor::regular as icons;
 use rm_crs::TileCoord;
-use rm_tiles::{SourceCategory, TileManager, TileScheme, TileSource, WaybackRelease};
+use rm_tiles::{
+    EoxSentinelRelease, SourceCategory, TileManager, TileScheme, TileSource, WaybackRelease,
+    embedded_eox_sentinel_releases,
+};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -22,11 +25,20 @@ pub enum WaybackBarAction {
     OpenNetworkSettings,
 }
 
+/// Provedor selecionado na barra de Imagens Históricas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HistoricalProvider {
+    #[default]
+    EsriWayback,
+    EoxSentinel2,
+}
+
 /// Estado da linha do tempo histórica do Wayback.
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct WaybackState {
     pub panel_open: bool,
+    pub provider: HistoricalProvider,
     pub releases: Vec<WaybackRelease>,
     pub catalog_loading: bool,
     pub catalog_requested: bool,
@@ -40,12 +52,17 @@ pub struct WaybackState {
     pub pending_local_tile: Option<(TileCoord, Instant)>,
     pub local_loading: bool,
     pub local_error: Option<String>,
+    pub eox_releases: Vec<EoxSentinelRelease>,
+    pub eox_catalog_requested: bool,
+    pub eox_catalog_loading: bool,
+    pub active_eox_year: Option<u16>,
 }
 
 impl Default for WaybackState {
     fn default() -> Self {
         Self {
             panel_open: false,
+            provider: HistoricalProvider::EsriWayback,
             releases: Vec::new(),
             catalog_loading: false,
             catalog_requested: false,
@@ -59,6 +76,21 @@ impl Default for WaybackState {
             pending_local_tile: None,
             local_loading: false,
             local_error: None,
+            eox_releases: embedded_eox_sentinel_releases(),
+            eox_catalog_requested: false,
+            eox_catalog_loading: false,
+            active_eox_year: None,
+        }
+    }
+}
+
+impl HistoricalProvider {
+    /// Rótulo exibido ao usuário para o provedor histórico.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EsriWayback => strings::HISTORY_PROVIDER_WAYBACK,
+            Self::EoxSentinel2 => strings::HISTORY_PROVIDER_EOX,
         }
     }
 }
@@ -68,7 +100,10 @@ impl WaybackState {
     pub fn toggle_panel(&mut self, mgr: Option<&TileManager>) {
         self.panel_open = !self.panel_open;
         if self.panel_open {
-            self.ensure_catalog_loaded(mgr);
+            match self.provider {
+                HistoricalProvider::EsriWayback => self.ensure_catalog_loaded(mgr),
+                HistoricalProvider::EoxSentinel2 => self.ensure_eox_catalog_loaded(mgr),
+            }
         }
     }
 
@@ -85,6 +120,103 @@ impl WaybackState {
         }
     }
 
+    /// Garante que a lista dinâmica de mosaicos anuais EOX Sentinel-2 seja verificada em segundo plano.
+    pub fn ensure_eox_catalog_loaded(&mut self, mgr: Option<&TileManager>) {
+        if self.eox_catalog_requested || self.eox_catalog_loading {
+            return;
+        }
+        if let Some(m) = mgr {
+            self.eox_catalog_requested = true;
+            self.eox_catalog_loading = true;
+            m.load_eox_history_catalog(false);
+        }
+    }
+
+    /// Alterna o provedor ativo na barra de imagens históricas.
+    pub fn switch_provider(&mut self, provider: HistoricalProvider, mgr: Option<&TileManager>) {
+        self.provider = provider;
+        self.blocked_error = None;
+        self.local_error = None;
+        match provider {
+            HistoricalProvider::EsriWayback => {
+                self.ensure_catalog_loaded(mgr);
+            }
+            HistoricalProvider::EoxSentinel2 => {
+                self.ensure_eox_catalog_loaded(mgr);
+                if self.active_eox_year.is_none() {
+                    self.active_eox_year = self.eox_releases.last().map(|r| r.sort_year);
+                }
+            }
+        }
+    }
+
+    /// Limpa a seleção histórica de ambos os provedores e retorna à imagem atual.
+    pub fn clear_active_imagery(&mut self) {
+        self.set_active_release(None);
+        self.set_active_eox_year(None);
+    }
+
+    /// Indica se há alguma imagem histórica selecionada (Wayback ou EOX Sentinel-2).
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        match self.provider {
+            HistoricalProvider::EsriWayback => self.active_release_num.is_some(),
+            HistoricalProvider::EoxSentinel2 => self.active_eox_year.is_some(),
+        }
+    }
+
+    /// Atualiza o ano selecionado no provedor EOX Sentinel-2 e limpa avisos de bloqueio.
+    pub fn set_active_eox_year(&mut self, year: Option<u16>) {
+        if self.active_eox_year != year || year.is_none() {
+            self.blocked_error = None;
+        }
+        self.active_eox_year = year;
+    }
+
+    /// Retorna o mosaico EOX selecionado no momento, se o provedor ativo for `EoxSentinel2`.
+    #[must_use]
+    pub fn active_eox_release(&self) -> Option<&EoxSentinelRelease> {
+        if self.provider != HistoricalProvider::EoxSentinel2 {
+            return None;
+        }
+        let year = self.active_eox_year?;
+        self.eox_releases.iter().find(|r| r.sort_year == year)
+    }
+
+    /// Texto de status compacto exibido na aba Camadas quando uma imagem histórica está ativa.
+    #[must_use]
+    pub fn active_badge_text(&self) -> Option<String> {
+        match self.provider {
+            HistoricalProvider::EsriWayback => self
+                .active_release()
+                .map(|rel| format!("{}: {}", strings::WAYBACK_ACTIVE_BADGE, rel.date_br)),
+            HistoricalProvider::EoxSentinel2 => self
+                .active_eox_release()
+                .map(|rel| format!("{}: {}", strings::EOX_HISTORY_ACTIVE_BADGE, rel.label)),
+        }
+    }
+
+    /// Aplica o resultado da atualização do catálogo EOX preservando anos já carregados em falha.
+    pub fn apply_eox_catalog_result(&mut self, releases: Result<Vec<EoxSentinelRelease>, String>) {
+        self.eox_catalog_loading = false;
+        match releases {
+            Ok(list) if !list.is_empty() => {
+                self.eox_releases = list;
+                self.eox_catalog_requested = true;
+                if self.provider == HistoricalProvider::EoxSentinel2
+                    && self
+                        .active_eox_year
+                        .is_some_and(|y| !self.eox_releases.iter().any(|r| r.sort_year == y))
+                {
+                    self.active_eox_year = self.eox_releases.last().map(|r| r.sort_year);
+                }
+            }
+            Ok(_) | Err(_) => {
+                self.eox_catalog_requested = false;
+            }
+        }
+    }
+
     /// Atualiza a release selecionada e limpa o aviso de bloqueio anterior.
     pub fn set_active_release(&mut self, release_num: Option<u32>) {
         if self.active_release_num != release_num || release_num.is_none() {
@@ -93,11 +225,17 @@ impl WaybackState {
         self.active_release_num = release_num;
     }
 
-    /// Retorna o `source_id` correspondente à release Wayback ativa, se houver.
+    /// Retorna o `source_id` correspondente à imagem histórica ativa, se houver.
     #[must_use]
     pub fn active_source_id(&self) -> Option<String> {
-        self.active_release_num
-            .map(|num| format!("esri-wayback-{num}"))
+        match self.provider {
+            HistoricalProvider::EsriWayback => self
+                .active_release_num
+                .map(|num| format!("esri-wayback-{num}")),
+            HistoricalProvider::EoxSentinel2 => {
+                self.active_eox_year.map(|year| format!("eox-s2-{year}"))
+            }
+        }
     }
 
     /// Aplica o resultado do carregamento do catálogo Wayback, liberando nova tentativa em falha.
@@ -184,29 +322,39 @@ impl WaybackState {
         }
     }
 
-    /// Retorna a release histórica selecionada no momento, se houver.
+    /// Retorna a release histórica Wayback selecionada no momento, se houver.
     #[must_use]
     pub fn active_release(&self) -> Option<&WaybackRelease> {
+        if self.provider != HistoricalProvider::EsriWayback {
+            return None;
+        }
         let num = self.active_release_num?;
         self.releases.iter().find(|r| r.release_num == num)
     }
 
-    /// Constrói uma fonte de tiles dedicada para a release Wayback ativa.
+    /// Constrói uma fonte de tiles dedicada para a imagem histórica ativa (Wayback ou EOX).
     #[must_use]
     pub fn active_tile_source(&self) -> Option<TileSource> {
-        let rel = self.active_release()?;
-        Some(TileSource {
-            id: format!("esri-wayback-{}", rel.release_num),
-            name: rel.title.clone(),
-            category: SourceCategory::Basemap,
-            scheme: TileScheme::Xyz,
-            url_template: rel.tile_url_template.clone(),
-            subdomains: Vec::new(),
-            min_zoom: 0,
-            max_zoom: 19,
-            attribution: format!("Esri Wayback ({})", rel.date_br),
-            built_in: true,
-        })
+        match self.provider {
+            HistoricalProvider::EsriWayback => {
+                let rel = self.active_release()?;
+                Some(TileSource {
+                    id: format!("esri-wayback-{}", rel.release_num),
+                    name: rel.title.clone(),
+                    category: SourceCategory::Basemap,
+                    scheme: TileScheme::Xyz,
+                    url_template: rel.tile_url_template.clone(),
+                    subdomains: Vec::new(),
+                    min_zoom: 0,
+                    max_zoom: 19,
+                    attribution: format!("Esri Wayback ({})", rel.date_br),
+                    built_in: true,
+                })
+            }
+            HistoricalProvider::EoxSentinel2 => self
+                .active_eox_release()
+                .map(EoxSentinelRelease::to_tile_source),
+        }
     }
 
     /// Retorna a `metadataLayerUrl` da release ativa, se existir.
@@ -243,8 +391,15 @@ impl WaybackState {
         if !self.panel_open {
             return WaybackBarAction::None;
         }
-        self.ensure_catalog_loaded(mgr);
-        self.sync_local_changes_filter(ctx, mgr, center_tile);
+        match self.provider {
+            HistoricalProvider::EsriWayback => {
+                self.ensure_catalog_loaded(mgr);
+                self.sync_local_changes_filter(ctx, mgr, center_tile);
+            }
+            HistoricalProvider::EoxSentinel2 => {
+                self.ensure_eox_catalog_loaded(mgr);
+            }
+        }
 
         let mut action = WaybackBarAction::None;
         Area::new(egui::Id::unique("rm_wayback_timeline"))
@@ -263,7 +418,7 @@ impl WaybackState {
                         action = self.draw_timeline_controls(ui, palette, mgr, center_tile);
                         if let Some(detail) = self.blocked_error.clone() {
                             ui.add_space(4.0);
-                            let block_action = self.draw_blocked_warning_row(ui, &detail);
+                            let block_action = self.draw_blocked_warning_row(ui, &detail, mgr);
                             if block_action != WaybackBarAction::None {
                                 action = block_action;
                             }
@@ -306,7 +461,12 @@ impl WaybackState {
         }
     }
 
-    fn draw_blocked_warning_row(&mut self, ui: &mut egui::Ui, detail: &str) -> WaybackBarAction {
+    fn draw_blocked_warning_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        detail: &str,
+        mgr: Option<&TileManager>,
+    ) -> WaybackBarAction {
         let mut action = WaybackBarAction::None;
         let warn = ui.visuals().warn_fg_color;
         ui.horizontal(|ui| {
@@ -320,6 +480,12 @@ impl WaybackState {
                 .color(warn),
             )
             .on_hover_text(detail);
+            if self.provider == HistoricalProvider::EsriWayback
+                && ui.small_button(strings::WAYBACK_USE_EOX_BTN).clicked()
+            {
+                self.switch_provider(HistoricalProvider::EoxSentinel2, mgr);
+                return;
+            }
             if ui.small_button(strings::WAYBACK_RETRY).clicked() {
                 self.blocked_error = None;
                 action = WaybackBarAction::RetryRelease;
@@ -352,31 +518,57 @@ impl WaybackState {
                 .strong()
                 .color(palette.text),
             );
-            if ui
-                .checkbox(&mut self.only_local_changes, strings::WAYBACK_LOCAL_CHANGES)
-                .changed()
-            {
-                if self.only_local_changes {
-                    self.last_local_tile = None;
-                    self.local_change_releases = None;
-                    self.local_error = None;
-                    self.trigger_local_changes_query(mgr, center_tile);
-                } else {
-                    self.local_error = None;
-                    self.pending_local_tile = None;
+            for prov in [
+                HistoricalProvider::EsriWayback,
+                HistoricalProvider::EoxSentinel2,
+            ] {
+                if ui
+                    .selectable_label(self.provider == prov, prov.label())
+                    .clicked()
+                    && self.provider != prov
+                {
+                    self.switch_provider(prov, mgr);
                 }
             }
-            if self.local_loading || self.catalog_loading {
-                ui.add(egui::Spinner::new().size(12.0));
+            match self.provider {
+                HistoricalProvider::EsriWayback => {
+                    if ui
+                        .checkbox(&mut self.only_local_changes, strings::WAYBACK_LOCAL_CHANGES)
+                        .changed()
+                    {
+                        if self.only_local_changes {
+                            self.last_local_tile = None;
+                            self.local_change_releases = None;
+                            self.local_error = None;
+                            self.trigger_local_changes_query(mgr, center_tile);
+                        } else {
+                            self.local_error = None;
+                            self.pending_local_tile = None;
+                        }
+                    }
+                    if self.local_loading || self.catalog_loading {
+                        ui.add(egui::Spinner::new().size(12.0));
+                    }
+                }
+                HistoricalProvider::EoxSentinel2 => {
+                    ui.label(
+                        RichText::new(strings::EOX_HISTORY_RESOLUTION_HINT)
+                            .small()
+                            .color(palette.muted),
+                    );
+                    if self.eox_catalog_loading {
+                        ui.add(egui::Spinner::new().size(12.0));
+                    }
+                }
             }
             if ui
                 .add_enabled(
-                    self.active_release_num.is_some(),
+                    self.is_active(),
                     egui::Button::new(strings::WAYBACK_CURRENT_IMG).small(),
                 )
                 .clicked()
             {
-                self.set_active_release(None);
+                self.clear_active_imagery();
             }
             if ui
                 .small_button("×")
@@ -395,6 +587,10 @@ impl WaybackState {
         mgr: Option<&TileManager>,
         center_tile: TileCoord,
     ) -> WaybackBarAction {
+        if self.provider == HistoricalProvider::EoxSentinel2 {
+            self.draw_eox_timeline_controls(ui, palette);
+            return WaybackBarAction::None;
+        }
         if self.catalog_loading && self.releases.is_empty() {
             ui.label(
                 RichText::new(strings::WAYBACK_LOADING)
@@ -483,6 +679,87 @@ impl WaybackState {
         WaybackBarAction::None
     }
 
+    fn draw_eox_timeline_controls(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        let items: Vec<(u16, String)> = self
+            .eox_releases
+            .iter()
+            .map(|r| (r.sort_year, r.label.clone()))
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let max_idx = items.len() - 1;
+        let mut idx = self
+            .active_eox_year
+            .and_then(|year| items.iter().position(|(y, _)| *y == year))
+            .unwrap_or(max_idx);
+
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(idx > 0, egui::Button::new("◀").small())
+                .clicked()
+            {
+                idx = idx.saturating_sub(1);
+                self.set_active_eox_year(Some(items[idx].0));
+            }
+
+            let mut idx_slider = idx;
+            if ui
+                .add(
+                    egui::Slider::new(&mut idx_slider, 0..=max_idx)
+                        .show_value(false)
+                        .trailing_fill(true),
+                )
+                .changed()
+            {
+                self.set_active_eox_year(Some(items[idx_slider].0));
+                idx = idx_slider;
+            }
+
+            if ui
+                .add_enabled(idx < max_idx, egui::Button::new("▶").small())
+                .clicked()
+            {
+                idx = (idx + 1).min(max_idx);
+                self.set_active_eox_year(Some(items[idx].0));
+            }
+
+            let current_text = self.active_eox_release().map_or_else(
+                || strings::WAYBACK_CURRENT_IMG.to_owned(),
+                |r| r.label.clone(),
+            );
+            ComboBox::from_id_salt("eox_release_combo")
+                .selected_text(current_text)
+                .width(110.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(
+                            self.active_eox_year.is_none(),
+                            strings::WAYBACK_CURRENT_IMG,
+                        )
+                        .clicked()
+                    {
+                        self.set_active_eox_year(None);
+                    }
+                    for (year, label) in items.iter().rev() {
+                        if ui
+                            .selectable_label(self.active_eox_year == Some(*year), label)
+                            .clicked()
+                        {
+                            self.set_active_eox_year(Some(*year));
+                        }
+                    }
+                });
+
+            let count_text = if items.len() == 1 {
+                "1 ano".to_owned()
+            } else {
+                format!("{} anos", items.len())
+            };
+            ui.label(RichText::new(count_text).small().color(palette.muted));
+        });
+    }
+
     fn draw_release_combobox(&mut self, ui: &mut egui::Ui, visible: &[(u32, String)]) {
         let current_text = self.active_release().map_or_else(
             || strings::WAYBACK_CURRENT_IMG.to_owned(),
@@ -527,6 +804,10 @@ impl WaybackState {
                     .small()
                     .color(warn),
             );
+            if ui.small_button(strings::WAYBACK_USE_EOX_BTN).clicked() {
+                self.switch_provider(HistoricalProvider::EoxSentinel2, mgr);
+                return;
+            }
             if ui.small_button(strings::WAYBACK_RETRY).clicked() {
                 self.trigger_local_changes_query(mgr, center_tile);
             }
@@ -560,6 +841,12 @@ impl WaybackState {
                 (strings::WAYBACK_NO_LOCAL_CHANGES, palette.muted)
             };
             ui.label(RichText::new(msg).small().color(color));
+            if (self.catalog_error.is_some() || self.local_error.is_some())
+                && ui.small_button(strings::WAYBACK_USE_EOX_BTN).clicked()
+            {
+                self.switch_provider(HistoricalProvider::EoxSentinel2, mgr);
+                return;
+            }
             if ui.small_button(strings::WAYBACK_RETRY).clicked() {
                 if self.releases.is_empty() {
                     self.retry_catalog(mgr);

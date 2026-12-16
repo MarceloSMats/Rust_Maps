@@ -1056,6 +1056,9 @@ impl RustMapsApp {
                 .or_else(|| Some(ESRI_WORLD_IMAGERY_METADATA_URL.to_owned()));
             return Some((format!("esri-wayback-{}", wb.release_num), url));
         }
+        if let Some(eox) = self.wayback.active_eox_release() {
+            return Some((eox.source_id(), None));
+        }
         self.settings.active_basemap_id.as_ref().map(|id| {
             let meta_url =
                 (id == "esri-world-imagery").then(|| ESRI_WORLD_IMAGERY_METADATA_URL.to_owned());
@@ -1213,7 +1216,9 @@ impl RustMapsApp {
             TileEvent::WaybackCatalogReady { releases, .. } => {
                 self.wayback.apply_catalog_result(releases);
             }
-            TileEvent::EoxHistoryCatalogReady { .. } => {}
+            TileEvent::EoxHistoryCatalogReady { releases, .. } => {
+                self.wayback.apply_eox_catalog_result(releases);
+            }
             TileEvent::WaybackLocalChangesReady {
                 coord,
                 release_nums,
@@ -2048,7 +2053,7 @@ impl RustMapsApp {
         if tool_button(
             ui,
             icons::CLOCK_COUNTER_CLOCKWISE,
-            self.wayback.panel_open || self.wayback.active_release_num.is_some(),
+            self.wayback.panel_open || self.wayback.is_active(),
             btn_size,
             palette,
             strings::TOOL_WAYBACK,
@@ -2930,17 +2935,9 @@ impl RustMapsApp {
                 self.wayback.toggle_panel(self.tile_manager.as_ref());
             }
         });
-        if let Some(rel) = self.wayback.active_release() {
+        if let Some(badge) = self.wayback.active_badge_text() {
             ui.add_space(4.0);
-            ui.label(
-                RichText::new(format!(
-                    "{}: {}",
-                    strings::WAYBACK_ACTIVE_BADGE,
-                    rel.date_br
-                ))
-                .small()
-                .color(palette.accent),
-            );
+            ui.label(RichText::new(badge).small().color(palette.accent));
         }
     }
 
@@ -5462,5 +5459,162 @@ mod tests {
                 .any(|t| t.contains(strings::WAYBACK_OPEN_NET_SETTINGS)),
             "esperado botão Configurar rede no erro de filtro local: {err_texts:?}"
         );
+    }
+
+    #[test]
+    fn eox_sentinel_historico_selecao_anos_metadados_e_atualizacao_catalogo_headless() {
+        use crate::wayback_ui::HistoricalProvider;
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        assert_eq!(app.wayback.eox_releases.len(), 9);
+        assert_eq!(app.wayback.eox_releases[0].sort_year, 2016);
+        assert_eq!(app.wayback.eox_releases[8].sort_year, 2025);
+
+        app.wayback
+            .switch_provider(HistoricalProvider::EoxSentinel2, None);
+        assert_eq!(app.wayback.provider, HistoricalProvider::EoxSentinel2);
+        assert_eq!(app.wayback.active_eox_year, Some(2025));
+
+        let src = app
+            .wayback
+            .active_tile_source()
+            .expect("TileSource EOX 2025 deve estar ativo");
+        assert_eq!(src.id, "eox-s2-2025");
+        assert_eq!(src.max_zoom, 15);
+        assert!(app.resolve_active_source("eox-s2-2025").is_some());
+        assert_eq!(
+            app.active_imagery_target(),
+            Some(("eox-s2-2025".to_owned(), None))
+        );
+
+        app.update_imagery_metadata_debounce(&ctx);
+        let meta = app
+            .current_imagery_meta
+            .as_ref()
+            .expect("metadado estático EOX 2025");
+        assert_eq!(meta.capture_date_br.as_deref(), Some("2025"));
+        assert_eq!(meta.resolution_m, Some(10.0));
+
+        app.wayback.panel_open = true;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+            out.textures_delta.clear();
+            texts = collect_shape_texts(&out.shapes);
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(strings::HISTORY_PROVIDER_EOX)),
+            "esperado provedor EOX Sentinel-2 na barra: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(strings::EOX_HISTORY_RESOLUTION_HINT)),
+            "esperado dica de resolução 10 m • anual: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("9 anos")),
+            "esperado contador '9 anos': {texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains(strings::WAYBACK_LOCAL_CHANGES)),
+            "checkbox de alterações locais não deve aparecer no modo EOX"
+        );
+
+        let mut updated = rm_tiles::embedded_eox_sentinel_releases();
+        updated.push(rm_tiles::EoxSentinelRelease {
+            layer_id: "s2cloudless-2026_3857".to_owned(),
+            label: "2026".to_owned(),
+            sort_year: 2026,
+            url_template: "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2026_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg".to_owned(),
+        });
+        let mut fallback_requests = Vec::new();
+        app.handle_tile_event(
+            TileEvent::EoxHistoryCatalogReady {
+                releases: Ok(updated),
+                from_cache: false,
+            },
+            None,
+            &mut fallback_requests,
+        );
+        assert_eq!(app.wayback.eox_releases.len(), 10);
+
+        app.handle_tile_event(
+            TileEvent::EoxHistoryCatalogReady {
+                releases: Err("offline".to_owned()),
+                from_cache: false,
+            },
+            None,
+            &mut fallback_requests,
+        );
+        assert_eq!(app.wayback.eox_releases.len(), 10);
+
+        app.wayback.clear_active_imagery();
+        assert!(app.wayback.active_tile_source().is_none());
+    }
+
+    #[test]
+    fn wayback_403_exibe_atalho_usar_eox_e_alterna_provedor_headless() {
+        use crate::wayback_ui::HistoricalProvider;
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        app.wayback.panel_open = true;
+        app.wayback.releases = vec![rm_tiles::WaybackRelease {
+            release_num: 10,
+            date_iso: "2014-02-20".to_owned(),
+            date_br: "20/02/2014".to_owned(),
+            title: "World Imagery (Wayback 2014-02-20)".to_owned(),
+            tile_url_template: "https://wayback.maptiles.arcgis.com/tile/10/{z}/{y}/{x}".to_owned(),
+            metadata_layer_url: None,
+        }];
+        app.wayback.set_active_release(Some(10));
+
+        let mut fallback_requests = Vec::new();
+        app.handle_tile_event(
+            TileEvent::SourceAccessBlocked {
+                source_id: "esri-wayback-10".to_owned(),
+                status: 403,
+                detail: "HTTP 403".to_owned(),
+            },
+            None,
+            &mut fallback_requests,
+        );
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut blocked_texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+            out.textures_delta.clear();
+            blocked_texts = collect_shape_texts(&out.shapes);
+        }
+        assert!(
+            blocked_texts
+                .iter()
+                .any(|t| t.contains(strings::WAYBACK_USE_EOX_BTN)),
+            "esperado botão rápido Usar EOX Sentinel-2 no aviso 403: {blocked_texts:?}"
+        );
+
+        app.wayback
+            .switch_provider(HistoricalProvider::EoxSentinel2, None);
+        assert_eq!(app.wayback.provider, HistoricalProvider::EoxSentinel2);
+        assert_eq!(app.wayback.blocked_error, None);
+        assert!(app.wayback.active_eox_release().is_some());
     }
 }
