@@ -3,7 +3,7 @@
 //! Trata automaticamente proxy do sistema, scripts `.pac`/`WPAD`, autenticação `Active Directory`
 //! (`Negotiate`/`Kerberos`/`NTLM`), certificados CA corporativos e diagnóstico de conectividade.
 
-use reqwest::header::{ETAG, IF_NONE_MATCH, USER_AGENT};
+use reqwest::header::{ACCEPT_LANGUAGE, ETAG, IF_NONE_MATCH, REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::error::Error as StdError;
 use std::fmt;
@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use crate::winhttp::{WinHttpRequestOpts, WinHttpSession, detect_windows_system_proxy};
 
 const BROWSER_COMPAT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const BROWSER_ACCEPT_LANGUAGE: &str = "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7";
+const ARCGIS_WAYBACK_REFERER: &str = "https://livingatlas.arcgis.com/";
 
 const DEFAULT_RUSTMAPS_USER_AGENT: &str =
     concat!("RustMaps/", env!("CARGO_PKG_VERSION"), " (Desktop GIS)");
@@ -440,6 +443,8 @@ pub struct HttpClient {
     #[cfg(windows)]
     winhttp: Option<Arc<WinHttpSession>>,
     #[cfg(windows)]
+    winhttp_browser: Arc<OnceLock<Option<Arc<WinHttpSession>>>>,
+    #[cfg(windows)]
     prefer_winhttp: Arc<AtomicBool>,
 }
 
@@ -460,6 +465,8 @@ impl HttpClient {
             prefer_browser_ua,
             #[cfg(windows)]
             winhttp,
+            #[cfg(windows)]
+            winhttp_browser: Arc::new(OnceLock::new()),
             #[cfg(windows)]
             prefer_winhttp: Arc::new(AtomicBool::new(prefer_winhttp)),
         })
@@ -488,6 +495,13 @@ impl HttpClient {
         } else {
             None
         }
+    }
+
+    #[cfg(all(windows, test))]
+    fn has_browser_winhttp_session(&self) -> bool {
+        self.winhttp_browser
+            .get()
+            .is_some_and(std::option::Option::is_some)
     }
 
     /// Executa um `GET` assíncrono com suporte opcional a `If-None-Match` e fallback automático.
@@ -529,48 +543,78 @@ impl HttpClient {
         if_none_match: Option<&str>,
         user_agent_override: Option<&str>,
     ) -> Result<HttpResponse, HttpError> {
+        let browser_profile = self.config.user_agent == UserAgentPreset::BrowserCompat
+            || user_agent_override.is_some();
+
         if is_loopback_url(url) {
             #[cfg(windows)]
             if self.config.backend == HttpBackend::WinHttp
-                && let Some(session) = &self.winhttp
+                && let Some(session) = self.winhttp_session_for(browser_profile)
             {
                 return self
-                    .run_winhttp(Arc::clone(session), url, if_none_match, user_agent_override)
+                    .run_winhttp(
+                        session,
+                        url,
+                        if_none_match,
+                        user_agent_override,
+                        browser_profile,
+                    )
                     .await;
             }
             return self
-                .run_reqwest(url, if_none_match, user_agent_override)
+                .run_reqwest(url, if_none_match, user_agent_override, browser_profile)
                 .await;
         }
 
         match self.config.backend {
             HttpBackend::Reqwest => {
-                self.run_reqwest(url, if_none_match, user_agent_override)
+                self.run_reqwest(url, if_none_match, user_agent_override, browser_profile)
                     .await
             }
             HttpBackend::WinHttp => {
                 #[cfg(windows)]
-                if let Some(session) = &self.winhttp {
+                if let Some(session) = self.winhttp_session_for(browser_profile) {
                     return self
-                        .run_winhttp(Arc::clone(session), url, if_none_match, user_agent_override)
+                        .run_winhttp(
+                            session,
+                            url,
+                            if_none_match,
+                            user_agent_override,
+                            browser_profile,
+                        )
                         .await;
                 }
-                self.run_reqwest(url, if_none_match, user_agent_override)
+                self.run_reqwest(url, if_none_match, user_agent_override, browser_profile)
                     .await
             }
             HttpBackend::Auto => {
                 #[cfg(windows)]
                 {
-                    self.get_auto_windows(url, if_none_match, user_agent_override)
+                    self.get_auto_windows(url, if_none_match, user_agent_override, browser_profile)
                         .await
                 }
                 #[cfg(not(windows))]
                 {
-                    self.run_reqwest(url, if_none_match, user_agent_override)
+                    self.run_reqwest(url, if_none_match, user_agent_override, browser_profile)
                         .await
                 }
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn winhttp_session_for(&self, browser_profile: bool) -> Option<Arc<WinHttpSession>> {
+        if browser_profile && self.config.user_agent == UserAgentPreset::RustMaps {
+            let cached = self.winhttp_browser.get_or_init(|| {
+                WinHttpSession::new(&self.config, BROWSER_COMPAT_USER_AGENT)
+                    .ok()
+                    .map(Arc::new)
+            });
+            if let Some(session) = cached {
+                return Some(Arc::clone(session));
+            }
+        }
+        self.winhttp.as_ref().map(Arc::clone)
     }
 
     #[cfg(windows)]
@@ -579,17 +623,24 @@ impl HttpClient {
         url: &str,
         if_none_match: Option<&str>,
         user_agent_override: Option<&str>,
+        browser_profile: bool,
     ) -> Result<HttpResponse, HttpError> {
         if self.prefer_winhttp.load(Ordering::Relaxed)
-            && let Some(session) = &self.winhttp
+            && let Some(session) = self.winhttp_session_for(browser_profile)
         {
             return self
-                .run_winhttp(Arc::clone(session), url, if_none_match, user_agent_override)
+                .run_winhttp(
+                    session,
+                    url,
+                    if_none_match,
+                    user_agent_override,
+                    browser_profile,
+                )
                 .await;
         }
 
         match self
-            .run_reqwest(url, if_none_match, user_agent_override)
+            .run_reqwest(url, if_none_match, user_agent_override, browser_profile)
             .await
         {
             Ok(resp) => Ok(resp),
@@ -597,11 +648,17 @@ impl HttpClient {
                 if !should_fallback_to_winhttp(req_err.kind) {
                     return Err(req_err);
                 }
-                let Some(session) = &self.winhttp else {
+                let Some(session) = self.winhttp_session_for(browser_profile) else {
                     return Err(req_err);
                 };
                 match self
-                    .run_winhttp(Arc::clone(session), url, if_none_match, user_agent_override)
+                    .run_winhttp(
+                        session,
+                        url,
+                        if_none_match,
+                        user_agent_override,
+                        browser_profile,
+                    )
                     .await
                 {
                     Ok(win_resp) => {
@@ -652,10 +709,18 @@ impl HttpClient {
         url: &str,
         if_none_match: Option<&str>,
         user_agent_override: Option<&str>,
+        browser_profile: bool,
     ) -> Result<HttpResponse, HttpError> {
         let mut req = self.reqwest.get(url);
         if let Some(ua) = user_agent_override {
             req = req.header(USER_AGENT, ua);
+        }
+        let (accept_lang, referer) = extra_browser_headers_for_url(url, browser_profile);
+        if let Some(lang) = accept_lang {
+            req = req.header(ACCEPT_LANGUAGE, lang);
+        }
+        if let Some(ref_url) = referer {
+            req = req.header(REFERER, ref_url);
         }
         if let Some(tag) = if_none_match {
             req = req.header(IF_NONE_MATCH, tag);
@@ -709,10 +774,12 @@ impl HttpClient {
         url: &str,
         if_none_match: Option<&str>,
         user_agent_override: Option<&str>,
+        browser_profile: bool,
     ) -> Result<HttpResponse, HttpError> {
         let url_owned = url.to_owned();
         let etag_owned = if_none_match.map(str::to_owned);
         let ua_owned = user_agent_override.map(str::to_owned);
+        let (accept_lang, referer) = extra_browser_headers_for_url(url, browser_profile);
         let user_owned = self.config.proxy_username.clone();
         let pass_owned = self.config.proxy_password.clone();
         let accept_invalid = self.config.accept_invalid_certs;
@@ -723,6 +790,8 @@ impl HttpClient {
                 proxy_password: &pass_owned,
                 accept_invalid_certs: accept_invalid,
                 user_agent_override: ua_owned.as_deref(),
+                accept_language: accept_lang,
+                referer,
             };
             session.get(&url_owned, etag_owned.as_deref(), &opts)
         })
@@ -782,6 +851,29 @@ const fn should_fallback_to_winhttp(kind: HttpErrorKind) -> bool {
             | HttpErrorKind::Connect
             | HttpErrorKind::Timeout
     )
+}
+
+fn url_host_is_arcgis(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    host == "arcgis.com" || host.ends_with(".arcgis.com")
+}
+
+pub(crate) fn extra_browser_headers_for_url(
+    url: &str,
+    browser_profile: bool,
+) -> (Option<&'static str>, Option<&'static str>) {
+    if !browser_profile {
+        return (None, None);
+    }
+    let referer = url_host_is_arcgis(url).then_some(ARCGIS_WAYBACK_REFERER);
+    (Some(BROWSER_ACCEPT_LANGUAGE), referer)
 }
 
 fn classify_reqwest_error(err: &reqwest::Error) -> HttpError {
@@ -1388,5 +1480,111 @@ mod tests {
             .expect("deve gerar sugestão genérica para 403");
         assert!(suggestion.contains("Compatível com navegador"));
         assert!(!suggestion.contains("wayback.maptiles.arcgis.com"));
+    }
+
+    fn extract_header(req_txt: &str, header_name: &str) -> Option<String> {
+        req_txt.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case(header_name)
+                .then(|| value.trim().to_owned())
+        })
+    }
+
+    #[test]
+    fn extra_browser_headers_applies_accept_language_and_arcgis_referer() {
+        assert_eq!(
+            extra_browser_headers_for_url(
+                "https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/tile/10/0/0/0",
+                false
+            ),
+            (None, None)
+        );
+        assert_eq!(
+            extra_browser_headers_for_url(
+                "https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/tile/10/0/0/0",
+                true
+            ),
+            (
+                Some("pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"),
+                Some("https://livingatlas.arcgis.com/")
+            )
+        );
+        assert_eq!(
+            extra_browser_headers_for_url(
+                "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible/0/0/0.jpg",
+                true
+            ),
+            (Some("pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"), None)
+        );
+    }
+
+    #[test]
+    fn http_client_403_retry_sends_accept_language_in_reqwest_and_winhttp() {
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        #[cfg(windows)]
+        let expected_conns = 4;
+        #[cfg(not(windows))]
+        let expected_conns = 2;
+
+        let server = thread::spawn(move || {
+            for _ in 0..expected_conns {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_request_headers(&mut stream);
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let ua = extract_user_agent(&req).unwrap_or_default();
+                let lang = extract_header(&req, "accept-language").unwrap_or_default();
+                if ua.starts_with("Mozilla/5.0") && lang.contains("pt-BR") {
+                    let body = b"OK-LANG";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                } else {
+                    let resp =
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let reqwest_client = HttpClient::new(&NetworkConfig {
+            proxy_mode: ProxyMode::Direct,
+            backend: HttpBackend::Reqwest,
+            user_agent: UserAgentPreset::RustMaps,
+            ..NetworkConfig::default()
+        })
+        .unwrap();
+        let url = format!("http://{addr}/tile/0/0/0.jpg");
+        let r_req = reqwest_client.get_blocking(&url, None).unwrap();
+        assert_eq!(r_req.status, 200);
+        assert_eq!(r_req.body, b"OK-LANG");
+
+        #[cfg(windows)]
+        {
+            let winhttp_client = HttpClient::new(&NetworkConfig {
+                proxy_mode: ProxyMode::Direct,
+                backend: HttpBackend::WinHttp,
+                user_agent: UserAgentPreset::RustMaps,
+                ..NetworkConfig::default()
+            })
+            .unwrap();
+            let r_win = winhttp_client.get_blocking(&url, None).unwrap();
+            assert_eq!(r_win.status, 200);
+            assert_eq!(r_win.body, b"OK-LANG");
+            assert_eq!(r_win.backend_used, "WinHTTP");
+            assert!(winhttp_client.has_browser_winhttp_session());
+        }
+
+        server.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), expected_conns);
     }
 }
