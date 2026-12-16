@@ -19,8 +19,8 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS, WINHTTP_OPTION_SECURITY_FLAGS,
     WINHTTP_PROTOCOL_FLAG_HTTP2, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpGetIEProxyConfigForCurrentUser, WinHttpOpen, WinHttpOpenRequest,
+    WINHTTP_QUERY_SERVER, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle,
+    WinHttpConnect, WinHttpGetIEProxyConfigForCurrentUser, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryAuthSchemes, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetCredentials, WinHttpSetOption, WinHttpSetTimeouts,
 };
@@ -384,7 +384,8 @@ impl WinHttpSession {
             ));
         }
 
-        let etag = query_etag_header(req.0);
+        let etag = query_string_header(req.0, WINHTTP_QUERY_ETAG);
+        let server_header = query_string_header(req.0, WINHTTP_QUERY_SERVER);
         let body = if status == 304 {
             Vec::new()
         } else {
@@ -394,6 +395,7 @@ impl WinHttpSession {
         Ok(HttpResponse {
             status,
             etag,
+            server_header,
             body,
             backend_used: "WinHTTP",
         })
@@ -476,13 +478,13 @@ fn query_status_code(req: *mut c_void) -> Result<u16, HttpError> {
     Ok(u16::try_from(code).unwrap_or(0))
 }
 
-fn query_etag_header(req: *mut c_void) -> Option<String> {
+fn query_string_header(req: *mut c_void, query_flag: u32) -> Option<String> {
     let mut len = 0u32;
     // SAFETY: Primeira chamada com buffer `None` apenas consulta o tamanho necessário em bytes.
     let _ = unsafe {
         WinHttpQueryHeaders(
             req,
-            WINHTTP_QUERY_ETAG,
+            query_flag,
             PCWSTR::null(),
             None,
             &raw mut len,
@@ -498,7 +500,7 @@ fn query_etag_header(req: *mut c_void) -> Option<String> {
     unsafe {
         WinHttpQueryHeaders(
             req,
-            WINHTTP_QUERY_ETAG,
+            query_flag,
             PCWSTR::null(),
             Some(buf.as_mut_ptr().cast()),
             &raw mut len,

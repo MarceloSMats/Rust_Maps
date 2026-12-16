@@ -1429,9 +1429,15 @@ async fn fetch_once(client: &HttpClient, url: &str, etag: Option<&str>) -> Fetch
                 }
             } else if resp.status == 403 {
                 tracing::warn!("Acesso HTTP 403 ao buscar {url}");
-                FetchOutcome::HttpForbidden(
-                    "Acesso bloqueado pelo proxy/firewall (HTTP 403). Verifique User-Agent compatível ou políticas da rede.".to_owned(),
-                )
+                let base = "Acesso bloqueado pelo proxy/firewall (HTTP 403). Verifique User-Agent compatível ou políticas da rede.";
+                let detail = match crate::http::summarize_forbidden_detail(
+                    resp.server_header.as_deref(),
+                    &resp.body,
+                ) {
+                    Some(extra) => format!("{base} ({extra})"),
+                    None => base.to_owned(),
+                };
+                FetchOutcome::HttpForbidden(detail)
             } else {
                 FetchOutcome::HttpFailure
             }

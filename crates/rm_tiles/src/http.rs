@@ -3,7 +3,7 @@
 //! Trata automaticamente proxy do sistema, scripts `.pac`/`WPAD`, autenticação `Active Directory`
 //! (`Negotiate`/`Kerberos`/`NTLM`), certificados CA corporativos e diagnóstico de conectividade.
 
-use reqwest::header::{ACCEPT_LANGUAGE, ETAG, IF_NONE_MATCH, REFERER, USER_AGENT};
+use reqwest::header::{ACCEPT_LANGUAGE, ETAG, IF_NONE_MATCH, REFERER, SERVER, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::error::Error as StdError;
 use std::fmt;
@@ -116,6 +116,7 @@ impl Default for NetworkConfig {
 pub struct HttpResponse {
     pub status: u16,
     pub etag: Option<String>,
+    pub server_header: Option<String>,
     pub body: Vec<u8>,
     pub backend_used: &'static str,
 }
@@ -744,11 +745,19 @@ impl HttpClient {
             .get(ETAG)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        let server_header = resp
+            .headers()
+            .get(SERVER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
         if status == 304 {
             return Ok(HttpResponse {
                 status,
                 etag,
+                server_header,
                 body: Vec::new(),
                 backend_used: "reqwest",
             });
@@ -762,6 +771,7 @@ impl HttpClient {
         Ok(HttpResponse {
             status,
             etag,
+            server_header,
             body: bytes.to_vec(),
             backend_used: "reqwest",
         })
@@ -874,6 +884,99 @@ pub(crate) fn extra_browser_headers_for_url(
     }
     let referer = url_host_is_arcgis(url).then_some(ARCGIS_WAYBACK_REFERER);
     (Some(BROWSER_ACCEPT_LANGUAGE), referer)
+}
+
+pub(crate) fn summarize_forbidden_detail(
+    server_header: Option<&str>,
+    body: &[u8],
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(srv) = server_header.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("Server: {}", truncate_with_ellipsis(srv, 40)));
+    }
+
+    let raw_text = String::from_utf8_lossy(body);
+    let snippet = extract_html_title(&raw_text)
+        .or_else(|| {
+            let cleaned = strip_html_tags(&raw_text);
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
+        .map(|s| truncate_with_ellipsis(&s, 120));
+
+    if let Some(text) = snippet
+        && !text.is_empty()
+    {
+        parts.push(text);
+    }
+
+    (!parts.is_empty()).then(|| parts.join(" — "))
+}
+
+fn extract_html_title(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let after_open = text.get(start..)?.find('>')? + start + 1;
+    let rel_end = lower.get(after_open..)?.find("</title>")?;
+    let inner = strip_html_tags(text.get(after_open..after_open + rel_end)?);
+    (!inner.is_empty()).then_some(inner)
+}
+
+fn strip_html_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(256));
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(idx) = rest.find('<') {
+            out.push_str(&rest[..idx]);
+            out.push(' ');
+            let tag_and_after = &rest[idx..];
+            let tag_lower = tag_and_after
+                .get(..16)
+                .unwrap_or(tag_and_after)
+                .to_ascii_lowercase();
+            if tag_lower.starts_with("<script") {
+                if let Some(end) = tag_and_after.to_ascii_lowercase().find("</script>") {
+                    rest = &tag_and_after[end + "</script>".len()..];
+                    continue;
+                }
+            } else if tag_lower.starts_with("<style")
+                && let Some(end) = tag_and_after.to_ascii_lowercase().find("</style>")
+            {
+                rest = &tag_and_after[end + "</style>".len()..];
+                continue;
+            }
+            if let Some(close) = tag_and_after.find('>') {
+                rest = &tag_and_after[close + 1..];
+            } else {
+                break;
+            }
+        } else {
+            out.push_str(rest);
+            break;
+        }
+    }
+    collapse_whitespace(&out)
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(256));
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.chars().count() > 160 {
+            break;
+        }
+    }
+    out
+}
+
+fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
+    if let Some((idx, _)) = text.char_indices().nth(max_chars) {
+        let prefix = text[..idx].trim_end();
+        return format!("{prefix}…");
+    }
+    text.to_owned()
 }
 
 fn classify_reqwest_error(err: &reqwest::Error) -> HttpError {
@@ -991,55 +1094,67 @@ pub fn run_connectivity_diagnostics(config: &NetworkConfig) -> ConnectivityRepor
         }
     };
 
-    let mut items = Vec::with_capacity(endpoints.len());
-    for (name, url) in endpoints {
-        let start = Instant::now();
-        let res = client.get_blocking(url, None);
-        let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-        match res {
-            Ok(resp) if (200..300).contains(&resp.status) => {
-                items.push(ConnectivityCheckItem {
-                    name: name.to_owned(),
-                    url: url.to_owned(),
-                    ok: true,
-                    detail: format!("HTTP {} ({} bytes)", resp.status, resp.body.len()),
-                    latency_ms,
-                    backend: Some(resp.backend_used.to_owned()),
-                    error_kind: None,
-                });
-            }
-            Ok(resp) => {
-                let kind = HttpErrorKind::HttpStatus(resp.status);
-                items.push(ConnectivityCheckItem {
-                    name: name.to_owned(),
-                    url: url.to_owned(),
-                    ok: false,
-                    detail: format!("Servidor/proxy retornou HTTP {}", resp.status),
-                    latency_ms,
-                    backend: Some(resp.backend_used.to_owned()),
-                    error_kind: Some(kind),
-                });
-            }
-            Err(err) => {
-                items.push(ConnectivityCheckItem {
-                    name: name.to_owned(),
-                    url: url.to_owned(),
-                    ok: false,
-                    detail: err.message,
-                    latency_ms,
-                    backend: None,
-                    error_kind: Some(err.kind),
-                });
-            }
-        }
-    }
+    let items: Vec<ConnectivityCheckItem> = endpoints
+        .into_iter()
+        .map(|(name, url)| probe_connectivity_endpoint(&client, name, url))
+        .collect();
 
     let suggestion = build_diagnostic_suggestion(&items, config);
     ConnectivityReport {
         system_proxy_summary,
         items,
         suggestion,
+    }
+}
+
+fn probe_connectivity_endpoint(
+    client: &HttpClient,
+    name: &str,
+    url: &str,
+) -> ConnectivityCheckItem {
+    let start = Instant::now();
+    let res = client.get_blocking(url, None);
+    let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    match res {
+        Ok(resp) if (200..300).contains(&resp.status) => ConnectivityCheckItem {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            ok: true,
+            detail: format!("HTTP {} ({} bytes)", resp.status, resp.body.len()),
+            latency_ms,
+            backend: Some(resp.backend_used.to_owned()),
+            error_kind: None,
+        },
+        Ok(resp) => {
+            let kind = HttpErrorKind::HttpStatus(resp.status);
+            let detail = if resp.status == 403
+                && let Some(extra) =
+                    summarize_forbidden_detail(resp.server_header.as_deref(), &resp.body)
+            {
+                format!("Servidor/proxy retornou HTTP {} ({extra})", resp.status)
+            } else {
+                format!("Servidor/proxy retornou HTTP {}", resp.status)
+            };
+            ConnectivityCheckItem {
+                name: name.to_owned(),
+                url: url.to_owned(),
+                ok: false,
+                detail,
+                latency_ms,
+                backend: Some(resp.backend_used.to_owned()),
+                error_kind: Some(kind),
+            }
+        }
+        Err(err) => ConnectivityCheckItem {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            ok: false,
+            detail: err.message,
+            latency_ms,
+            backend: None,
+            error_kind: Some(err.kind),
+        },
     }
 }
 
@@ -1076,7 +1191,7 @@ fn build_diagnostic_suggestion(
         });
     if failed_only_wayback_403 {
         return Some(
-            "Os mapas base respondem normalmente, mas o serviço Esri Wayback foi bloqueado pelo proxy/firewall (HTTP 403). Solicite à TI a liberação do domínio wayback.maptiles.arcgis.com ou teste com User-Agent compatível com navegador."
+            "Os mapas base respondem normalmente, mas o serviço Esri Wayback foi bloqueado pelo proxy/firewall (HTTP 403). Solicite à TI a liberação do domínio wayback.maptiles.arcgis.com, teste com User-Agent compatível com navegador ou utilize o provedor alternativo EOX Sentinel-2 nas Imagens Históricas."
                 .to_owned(),
         );
     }
@@ -1451,6 +1566,7 @@ mod tests {
             .expect("deve gerar sugestão para bloqueio parcial do Wayback");
         assert!(suggestion.contains("wayback.maptiles.arcgis.com"));
         assert!(suggestion.contains("User-Agent"));
+        assert!(suggestion.contains("EOX Sentinel-2"));
     }
 
     #[test]
@@ -1586,5 +1702,90 @@ mod tests {
 
         server.join().unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), expected_conns);
+    }
+
+    #[test]
+    fn summarize_forbidden_detail_extracts_server_html_title_and_truncates() {
+        let html = b"<html><head><title>Acesso Bloqueado \xe2\x80\x94 Proxy Corporativo</title></head><body><h1>403</h1></body></html>";
+        let summary = summarize_forbidden_detail(Some("FortiGuard"), html)
+            .expect("deve extrair resumo de 403");
+        assert!(summary.contains("FortiGuard"));
+        assert!(summary.contains("Acesso Bloqueado"));
+        assert!(!summary.contains('<'));
+
+        let long_text = "A".repeat(220);
+        let long_summary = summarize_forbidden_detail(None, long_text.as_bytes())
+            .expect("deve truncar texto longo");
+        assert!(long_summary.chars().count() <= 125);
+        assert!(long_summary.ends_with('…'));
+
+        let styled_html = b"<html><head><style>body{color:red}</style><script>alert(1)</script></head><body><p>Acesso negado pela politica</p></body></html>";
+        let clean =
+            summarize_forbidden_detail(None, styled_html).expect("deve limpar style/script e tags");
+        assert!(clean.contains("Acesso negado pela politica"));
+        assert!(!clean.contains("color:red"));
+        assert!(!clean.contains("alert(1)"));
+    }
+
+    #[test]
+    fn http_client_captures_server_header_on_403_in_reqwest_and_winhttp() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        #[cfg(windows)]
+        let expected_conns = 2;
+        #[cfg(not(windows))]
+        let expected_conns = 1;
+
+        let server = thread::spawn(move || {
+            for _ in 0..expected_conns {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_request_headers(&mut stream);
+                let body =
+                    b"<html><head><title>URL Blocked</title></head><body>Forbidden</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 403 Forbidden\r\nServer: Zscaler\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+
+        let url = format!("http://{addr}/tile/10/0/0/0");
+        let reqwest_client = HttpClient::new(&NetworkConfig {
+            proxy_mode: ProxyMode::Direct,
+            backend: HttpBackend::Reqwest,
+            user_agent: UserAgentPreset::BrowserCompat,
+            ..NetworkConfig::default()
+        })
+        .unwrap();
+        let r_req = reqwest_client.get_blocking(&url, None).unwrap();
+        assert_eq!(r_req.status, 403);
+        assert_eq!(r_req.server_header.as_deref(), Some("Zscaler"));
+        let sum_req = summarize_forbidden_detail(r_req.server_header.as_deref(), &r_req.body)
+            .expect("resumo 403 reqwest");
+        assert!(sum_req.contains("Zscaler"));
+        assert!(sum_req.contains("URL Blocked"));
+
+        #[cfg(windows)]
+        {
+            let winhttp_client = HttpClient::new(&NetworkConfig {
+                proxy_mode: ProxyMode::Direct,
+                backend: HttpBackend::WinHttp,
+                user_agent: UserAgentPreset::BrowserCompat,
+                ..NetworkConfig::default()
+            })
+            .unwrap();
+            let r_win = winhttp_client.get_blocking(&url, None).unwrap();
+            assert_eq!(r_win.status, 403);
+            assert_eq!(r_win.server_header.as_deref(), Some("Zscaler"));
+            let sum_win = summarize_forbidden_detail(r_win.server_header.as_deref(), &r_win.body)
+                .expect("resumo 403 winhttp");
+            assert!(sum_win.contains("Zscaler"));
+            assert!(sum_win.contains("URL Blocked"));
+        }
+
+        server.join().unwrap();
     }
 }
