@@ -1,6 +1,6 @@
 # Plano de Implementação — Imagens Históricas EOX Sentinel-2 Cloudless e Aprimoramento de Diagnóstico/WinHTTP para HTTP 403
 
-## Fase 1: Catálogo Histórico `EOX Sentinel-2 Cloudless`, Metadados e `TileManager` (`rm_tiles`)
+## Fase 1: Catálogo Histórico `EOX Sentinel-2 Cloudless`, Metadados e `TileManager` (`rm_tiles`) [checkpoint: 2feda3a]
 
 - [x] Task: Criar catálogo histórico EOX Sentinel-2 (`eox_history.rs`) e ampliar metadados estáticos (`metadata.rs`) (7cfef8a)
   - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/eox_history.rs` validando: (a) lista embutida `embedded_eox_sentinel_releases()` ordenada cronologicamente de `2016–2017` (`s2cloudless_3857`) até `2025` (`s2cloudless-2025_3857`), com `TileSource` válidos (`max_zoom = 15`, `TileScheme::Xyz` e atribuição CC BY-NC-SA 4.0); (b) parsing de `WMTSCapabilities.xml` extraindo `s2cloudless_3857`, `s2cloudless-YYYY_3857` e incorporando anos futuros (ex.: `2026`) sem duplicar anos embutidos.
@@ -13,7 +13,7 @@
   - [x] Adicionar `TileEvent::EoxHistoryCatalogReady`, `ManagerCmd::LoadEoxHistoryCatalog`, `TileManager::load_eox_history_catalog(force_refresh: bool)` e `handle_eox_history_catalog` em `crates/rm_tiles/src/manager.rs`.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 2: Aprimoramento de `WinHTTP`/`HttpClient` e Diagnóstico Detalhado de `HTTP 403` (`rm_tiles`)
 
