@@ -23,5 +23,5 @@
 
 ---
 
-- [ ] **Track: Imagens Históricas EOX Sentinel-2 Cloudless e Aprimoramento de Diagnóstico/WinHTTP para HTTP 403**
+- [~] **Track: Imagens Históricas EOX Sentinel-2 Cloudless e Aprimoramento de Diagnóstico/WinHTTP para HTTP 403**
   *Link: [./tracks/eox_sentinel_history_20261216/index.md](./tracks/eox_sentinel_history_20261216/index.md)*
