@@ -8,10 +8,10 @@
   - [x] Implementar `crates/rm_tiles/src/eox_history.rs` (`EOX_WMTS_CAPABILITIES_URL`, `EOX_HISTORY_KV_CACHE_KEY`, `EoxSentinelRelease`, `embedded_eox_sentinel_releases`, `parse_eox_wmts_capabilities`, `merge_eox_releases`), reexportar em `crates/rm_tiles/src/lib.rs` e atualizar `static_metadata_for_source` em `crates/rm_tiles/src/metadata.rs`.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles eox_history` e `cargo test -p rm_tiles metadata`.
 
-- [ ] Task: Integrar carregamento assíncrono e cache `SQLite` do catálogo EOX no `TileManager` (`rm_tiles/src/manager.rs`)
-  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` usando servidor HTTP local servindo `WMTSCapabilities.xml` (com ano extra `2026`), cobrindo: (a) busca online, merge com lista embutida, emissão de `TileEvent::EoxHistoryCatalogReady { from_cache: false, .. }` e persistência no `SQLite` (`eox_s2_history_v1`); (b) recarga subsequente a partir do cache (`from_cache: true`); (c) comportamento seguro em modo offline/erro sem perder a lista embutida.
-  - [ ] Adicionar `TileEvent::EoxHistoryCatalogReady`, `ManagerCmd::LoadEoxHistoryCatalog`, `TileManager::load_eox_history_catalog(force_refresh: bool)` e `handle_eox_history_catalog` em `crates/rm_tiles/src/manager.rs`.
-  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
+- [x] Task: Integrar carregamento assíncrono e cache `SQLite` do catálogo EOX no `TileManager` (`rm_tiles/src/manager.rs`) (2feda3a)
+  - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/manager.rs` usando servidor HTTP local servindo `WMTSCapabilities.xml` (com ano extra `2026`), cobrindo: (a) busca online, merge com lista embutida, emissão de `TileEvent::EoxHistoryCatalogReady { from_cache: false, .. }` e persistência no `SQLite` (`eox_s2_history_v1`); (b) recarga subsequente a partir do cache (`from_cache: true`); (c) comportamento seguro em modo offline/erro sem perder a lista embutida.
+  - [x] Adicionar `TileEvent::EoxHistoryCatalogReady`, `ManagerCmd::LoadEoxHistoryCatalog`, `TileManager::load_eox_history_catalog(force_refresh: bool)` e `handle_eox_history_catalog` em `crates/rm_tiles/src/manager.rs`.
+  - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
