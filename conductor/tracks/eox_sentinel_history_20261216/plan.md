@@ -29,7 +29,7 @@
 
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
-## Fase 3: Seletor de Provedor e Linha do Tempo EOX Sentinel-2 na UI (`rm_app`), Versionamento e Verificação Final
+## Fase 3: Seletor de Provedor e Linha do Tempo EOX Sentinel-2 na UI (`rm_app`), Versionamento e Verificação Final [checkpoint: 2862c50]
 
 - [x] Task: Integrar `HistoricalProvider` (`EsriWayback` / `EoxSentinel2`), atalho no aviso 403 e integração completa no `App` (`rm_app`) (f9f3b14)
   - [x] Escrever testes headless (`egui::Context`, chamando `out.textures_delta.clear()`) em `crates/rm_app/src/app.rs` (e/ou `wayback_ui.rs`) validando: (a) lista embutida EOX disponível imediatamente ao selecionar **EOX Sentinel-2**, seleção de ano via `active_tile_source()` com `id` `eox-s2-<ano>` e `max_zoom = 15`, e retorno a **Imagem atual**; (b) botão rápido **Usar EOX Sentinel-2** exibido nos cenários de bloqueio `HTTP 403` do Wayback e alternando imediatamente para `EoxSentinel2` com limpeza do erro; (c) aplicação do evento `TileEvent::EoxHistoryCatalogReady` incorporando anos adicionais; (d) `resolve_active_source`, `active_imagery_target` (metadados estáticos na barra de status) e badge ativo na aba Camadas funcionando para ambos os provedores.
@@ -41,4 +41,4 @@
   - [x] Executar a suíte completa de verificação: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
   - [x] Validar aderência completa a todos os critérios de aceite da `spec.md`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
