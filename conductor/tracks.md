@@ -20,3 +20,8 @@
 
 - [x] **Track: Correção de HTTP 403 e queda para modo offline nas Imagens Históricas (Esri Wayback) em redes corporativas**
   *Link: [./tracks/wayback_403_offline_20261215/index.md](./tracks/wayback_403_offline_20261215/index.md)*
+
+---
+
+- [ ] **Track: Imagens Históricas EOX Sentinel-2 Cloudless e Aprimoramento de Diagnóstico/WinHTTP para HTTP 403**
+  *Link: [./tracks/eox_sentinel_history_20261216/index.md](./tracks/eox_sentinel_history_20261216/index.md)*
