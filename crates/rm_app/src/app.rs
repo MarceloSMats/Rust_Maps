@@ -1213,6 +1213,7 @@ impl RustMapsApp {
             TileEvent::WaybackCatalogReady { releases, .. } => {
                 self.wayback.apply_catalog_result(releases);
             }
+            TileEvent::EoxHistoryCatalogReady { .. } => {}
             TileEvent::WaybackLocalChangesReady {
                 coord,
                 release_nums,

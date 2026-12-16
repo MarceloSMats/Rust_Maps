@@ -1,6 +1,10 @@
 //! Orquestrador assíncrono de tiles: cache local, fila HTTP com `ETag` e decodificação em `rayon`.
 
 use crate::cache::{CacheError, CacheStats, TileCache};
+use crate::eox_history::{
+    EOX_HISTORY_KV_CACHE_KEY, EOX_WMTS_CAPABILITIES_URL, EoxSentinelRelease,
+    embedded_eox_sentinel_releases, merge_eox_releases, parse_eox_wmts_capabilities,
+};
 use crate::geocode::{
     GeocodeProvider, GeocodeResult, build_geocode_url, geocode_cache_key, parse_nominatim_response,
     parse_photon_response,
@@ -66,6 +70,10 @@ pub enum TileEvent {
         releases: Result<Vec<WaybackRelease>, String>,
         from_cache: bool,
     },
+    EoxHistoryCatalogReady {
+        releases: Result<Vec<EoxSentinelRelease>, String>,
+        from_cache: bool,
+    },
     WaybackLocalChangesReady {
         coord: TileCoord,
         release_nums: Vec<u32>,
@@ -111,6 +119,10 @@ enum ManagerCmd {
     },
     LoadWaybackCatalog {
         force_refresh: bool,
+    },
+    LoadEoxHistoryCatalog {
+        force_refresh: bool,
+        url_override: Option<String>,
     },
     QueryWaybackLocalChanges {
         releases: Vec<WaybackRelease>,
@@ -162,6 +174,10 @@ enum AuxFetchResult {
     WaybackCatalog {
         raw_json: Option<String>,
         releases: Result<Vec<WaybackRelease>, String>,
+    },
+    EoxHistoryCatalog {
+        raw_json: Option<String>,
+        releases: Result<Vec<EoxSentinelRelease>, String>,
     },
     WaybackLocalChanges {
         coord: TileCoord,
@@ -300,6 +316,22 @@ impl TileManager {
         let _ = self
             .cmd_tx
             .send(ManagerCmd::LoadWaybackCatalog { force_refresh });
+    }
+
+    /// Carrega (do cache local ou da rede) a lista de mosaicos anuais `EOX Sentinel-2 Cloudless`.
+    pub fn load_eox_history_catalog(&self, force_refresh: bool) {
+        let _ = self.cmd_tx.send(ManagerCmd::LoadEoxHistoryCatalog {
+            force_refresh,
+            url_override: None,
+        });
+    }
+
+    #[cfg(test)]
+    fn load_eox_history_catalog_with_url(&self, force_refresh: bool, url_override: &str) {
+        let _ = self.cmd_tx.send(ManagerCmd::LoadEoxHistoryCatalog {
+            force_refresh,
+            url_override: Some(url_override.to_owned()),
+        });
     }
 
     /// Descobre quais releases do Esri Wayback têm alteração visual local para `coord`.
@@ -498,6 +530,12 @@ impl WorkerState {
             }
             ManagerCmd::LoadWaybackCatalog { force_refresh } => {
                 self.handle_wayback_catalog(force_refresh, aux_tx);
+            }
+            ManagerCmd::LoadEoxHistoryCatalog {
+                force_refresh,
+                url_override,
+            } => {
+                self.handle_eox_history_catalog(force_refresh, url_override.as_deref(), aux_tx);
             }
             ManagerCmd::QueryWaybackLocalChanges {
                 releases,
@@ -872,6 +910,69 @@ impl WorkerState {
         });
     }
 
+    fn handle_eox_history_catalog(
+        &mut self,
+        force_refresh: bool,
+        url_override: Option<&str>,
+        aux_tx: &Sender<AuxFetchResult>,
+    ) {
+        if !force_refresh
+            && let Ok(Some(cached)) = self.cache.get_kv(EOX_HISTORY_KV_CACHE_KEY)
+            && let Ok(list) = serde_json::from_str::<Vec<EoxSentinelRelease>>(&cached)
+            && !list.is_empty()
+        {
+            let merged = merge_eox_releases(embedded_eox_sentinel_releases(), list);
+            self.send_event(TileEvent::EoxHistoryCatalogReady {
+                releases: Ok(merged),
+                from_cache: true,
+            });
+            return;
+        }
+
+        if !self.can_attempt_network() {
+            self.send_event(TileEvent::EoxHistoryCatalogReady {
+                releases: Err(
+                    "Atualização do catálogo EOX indisponível offline (usando anos embutidos)."
+                        .to_owned(),
+                ),
+                from_cache: false,
+            });
+            return;
+        }
+
+        let url = url_override.unwrap_or(EOX_WMTS_CAPABILITIES_URL).to_owned();
+        let client = self.client.clone();
+        let tx = aux_tx.clone();
+        self.runtime.spawn(async move {
+            let res = match client.get(&url, None).await {
+                Ok(resp) if (200..300).contains(&resp.status) => {
+                    let body = String::from_utf8_lossy(&resp.body);
+                    match parse_eox_wmts_capabilities(&body) {
+                        Ok(discovered) => {
+                            let merged =
+                                merge_eox_releases(embedded_eox_sentinel_releases(), discovered);
+                            let raw_json = serde_json::to_string(&merged).ok();
+                            (raw_json, Ok(merged))
+                        }
+                        Err(err) => (None, Err(err)),
+                    }
+                }
+                Ok(resp) => (
+                    None,
+                    Err(format!("Servidor EOX retornou HTTP {}", resp.status)),
+                ),
+                Err(e) => (
+                    None,
+                    Err(format!("Falha de rede ao buscar catálogo EOX: {e}")),
+                ),
+            };
+            let _ = tx.send(AuxFetchResult::EoxHistoryCatalog {
+                raw_json: res.0,
+                releases: res.1,
+            });
+        });
+    }
+
     fn handle_wayback_local_changes(
         &mut self,
         releases: Vec<WaybackRelease>,
@@ -1017,6 +1118,15 @@ impl WorkerState {
                     let _ = self.cache.put_kv(WAYBACK_KV_CACHE_KEY, &raw, now);
                 }
                 self.send_event(TileEvent::WaybackCatalogReady {
+                    releases,
+                    from_cache: false,
+                });
+            }
+            AuxFetchResult::EoxHistoryCatalog { raw_json, releases } => {
+                if let Some(raw) = raw_json {
+                    let _ = self.cache.put_kv(EOX_HISTORY_KV_CACHE_KEY, &raw, now);
+                }
+                self.send_event(TileEvent::EoxHistoryCatalogReady {
                     releases,
                     from_cache: false,
                 });
@@ -2443,6 +2553,119 @@ mod tests {
 
         let cache = TileCache::open(&db_path).unwrap();
         assert!(cache.get_kv("wb_local_v2:15:500:500").unwrap().is_none());
+
+        task.abort();
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wait_for_eox_catalog(mgr: &TileManager) -> (Result<Vec<EoxSentinelRelease>, String>, bool) {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if let Some(TileEvent::EoxHistoryCatalogReady {
+                releases,
+                from_cache,
+            }) = mgr.recv_timeout(Duration::from_millis(200))
+            {
+                return (releases, from_cache);
+            }
+        }
+        panic!("timeout aguardando EoxHistoryCatalogReady");
+    }
+
+    #[test]
+    fn eox_historico_busca_wmts_persiste_cache_sqlite_e_suporta_offline() {
+        let dir = std::env::temp_dir().join("rustmaps_test_eox_history_mgr");
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("cache.sqlite");
+
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Capabilities xmlns="http://www.opengis.net/wmts/1.0" xmlns:ows="http://www.opengis.net/ows/1.1" version="1.0.0">
+  <ows:ServiceIdentification><ows:Title>EOX::Maps</ows:Title></ows:ServiceIdentification>
+  <Contents>
+    <Layer><ows:Identifier>s2cloudless_3857</ows:Identifier></Layer>
+    <Layer><ows:Identifier>s2cloudless-2026_3857</ows:Identifier></Layer>
+  </Contents>
+</Capabilities>"#;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let xml_body = xml.as_bytes().to_vec();
+        let task = rt.spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let hits_srv = Arc::clone(&hits_srv);
+                let body = xml_body.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+
+        let url = format!("http://{addr}/wmts/1.0.0/WMTSCapabilities.xml");
+        let mgr = TileManager::spawn(
+            &ManagerConfig {
+                cache_path: Some(db_path.clone()),
+                max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
+                manual_offline: false,
+                network: NetworkConfig {
+                    proxy_mode: crate::http::ProxyMode::Direct,
+                    ..NetworkConfig::default()
+                },
+            },
+            None,
+        )
+        .unwrap();
+
+        mgr.load_eox_history_catalog_with_url(false, &url);
+        let (res1, from_cache1) = wait_for_eox_catalog(&mgr);
+        let list1 = res1.expect("catálogo EOX online");
+        assert!(!from_cache1);
+        assert_eq!(list1.len(), 10);
+        assert_eq!(list1.last().map(|r| r.sort_year), Some(2026));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        mgr.load_eox_history_catalog_with_url(false, &url);
+        let (res2, from_cache2) = wait_for_eox_catalog(&mgr);
+        let list2 = res2.expect("catálogo EOX do cache");
+        assert!(from_cache2);
+        assert_eq!(list2.len(), 10);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        drop(mgr);
+
+        let cache = TileCache::open(&db_path).unwrap();
+        assert!(cache.get_kv(EOX_HISTORY_KV_CACHE_KEY).unwrap().is_some());
+        drop(cache);
+
+        let offline_mgr = TileManager::spawn(
+            &ManagerConfig {
+                cache_path: None,
+                max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
+                manual_offline: true,
+                network: NetworkConfig::default(),
+            },
+            None,
+        )
+        .unwrap();
+        offline_mgr.load_eox_history_catalog_with_url(false, &url);
+        let (res_off, from_cache_off) = wait_for_eox_catalog(&offline_mgr);
+        assert!(!from_cache_off);
+        assert!(res_off.is_err());
+        assert_eq!(embedded_eox_sentinel_releases().len(), 9);
 
         task.abort();
         drop(rt);
