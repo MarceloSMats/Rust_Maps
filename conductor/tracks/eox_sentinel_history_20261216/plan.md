@@ -22,10 +22,10 @@
   - [x] Evoluir `HttpClient` (`crates/rm_tiles/src/http.rs`) e `WinHttpSession` (`crates/rm_tiles/src/winhttp.rs`) com criação/uso sob demanda da sessão `WinHTTP` `BrowserCompat` (com justificativas `// SAFETY:` preservadas) e envio consistente de `Accept-Language` e `Referer` em ambos os backends.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles http` e `cargo test -p rm_tiles winhttp`.
 
-- [ ] Task: Capturar `Server` e resumo do corpo em `HTTP 403` e enriquecer `run_connectivity_diagnostics`
-  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` cobrindo: (a) extração de `server` e sanitização de `<title>` / texto curto do corpo em respostas `HTTP 403` (truncado em ~120 chars e sem tags HTML) em `reqwest` e `WinHTTP`; (b) formatação do detalhe no `ConnectivityCheckItem` e sugestão atualizada de `build_diagnostic_suggestion` indicando também a opção **EOX Sentinel-2** nas Imagens Históricas quando o Wayback retorna `403`.
-  - [ ] Adicionar campo `server_header: Option<String>` em `HttpResponse` (consultando `WINHTTP_QUERY_SERVER` no `WinHTTP` e `SERVER` no `reqwest`), implementar helper `summarize_forbidden_detail` e atualizar `run_connectivity_diagnostics` e `build_diagnostic_suggestion`.
-  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
+- [x] Task: Capturar `Server` e resumo do corpo em `HTTP 403` e enriquecer `run_connectivity_diagnostics` (502ca12)
+  - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` cobrindo: (a) extração de `server` e sanitização de `<title>` / texto curto do corpo em respostas `HTTP 403` (truncado em ~120 chars e sem tags HTML) em `reqwest` e `WinHTTP`; (b) formatação do detalhe no `ConnectivityCheckItem` e sugestão atualizada de `build_diagnostic_suggestion` indicando também a opção **EOX Sentinel-2** nas Imagens Históricas quando o Wayback retorna `403`.
+  - [x] Adicionar campo `server_header: Option<String>` em `HttpResponse` (consultando `WINHTTP_QUERY_SERVER` no `WinHTTP` e `SERVER` no `reqwest`), implementar helper `summarize_forbidden_detail` e atualizar `run_connectivity_diagnostics` e `build_diagnostic_suggestion`.
+  - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
