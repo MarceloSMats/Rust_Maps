@@ -36,9 +36,9 @@
   - [x] Centralizar todas as novas strings PT-BR em `crates/rm_app/src/strings.rs`; evoluir `crates/rm_app/src/wayback_ui.rs` com `HistoricalProvider`, seletor de provedor na barra flutuante, controles anuais EOX (`10 m • anual`), e botão rápido **Usar EOX Sentinel-2** nos banners de erro 403 do Wayback; conectar `TileEvent::EoxHistoryCatalogReady`, `load_eox_history_catalog`, `resolve_active_source`, `active_imagery_target` e rodapé de Camadas em `crates/rm_app/src/app.rs`.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy --workspace --all-targets -- -D warnings`.
 
-- [ ] Task: Incrementar versão MINOR (`0.10.0-rc.1`) e validar todos os portões de qualidade e orçamento de release
-  - [ ] Atualizar versão para `0.10.0-rc.1` em `Cargo.toml` e no fallback de `.github/workflows/release.yml`, sincronizar `wix/main.wxs` para `0.10.0`, registrar a entrega em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
-  - [ ] Executar a suíte completa de verificação: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
-  - [ ] Validar aderência completa a todos os critérios de aceite da `spec.md`.
+- [x] Task: Incrementar versão MINOR (`0.10.0-rc.1`) e validar todos os portões de qualidade e orçamento de release (2862c50)
+  - [x] Atualizar versão para `0.10.0-rc.1` em `Cargo.toml` e no fallback de `.github/workflows/release.yml`, sincronizar `wix/main.wxs` para `0.10.0`, registrar a entrega em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
+  - [x] Executar a suíte completa de verificação: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
+  - [x] Validar aderência completa a todos os critérios de aceite da `spec.md`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
