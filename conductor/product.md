@@ -14,7 +14,7 @@ O **RustMaps** é um visualizador e editor geoespacial desktop offline-first, le
 - **Interoperabilidade vetorial e raster**:
   - Importação e exportação `SHP` (incluindo `.zip`), `KML`/`KMZ` (estilos, pastas, `GroundOverlay`, balões HTML e ícones embutidos), `GPKG`, `CSV`/`WKT` com reprojeção automática (`proj4rs` + `EPSG`).
   - Leitura sob demanda de `GeoTIFF`/`COG` locais (blocos, overviews, pirâmide em cache) e **Perfil de Elevação** geodésico (priorizando DEM local com fallback AWS Terrarium).
-- **Serviços OGC e imagens históricas**: catálogo editável de basemaps (Esri, OSM, EOX Sentinel-2), clientes `WMS`, `WMTS`, `WFS` em tiles, `KML <NetworkLink>` e linha do tempo **Esri World Imagery Wayback**.
+- **Serviços OGC e imagens históricas**: catálogo editável de basemaps (Esri, OSM, EOX Sentinel-2), clientes `WMS`, `WMTS`, `WFS` em tiles, `KML <NetworkLink>` e linha do tempo de imagens históricas (**Esri World Imagery Wayback** e **EOX Sentinel-2 Cloudless** a partir de 2016).
 - **Edição, simbologia e análise geoespacial**: desenho/edição de vértices com Desfazer/Refazer global, tabela de atributos virtualizada, régua geodésica `WGS 84`, simbologia simples/categorizada/graduada (Intervalos Iguais, Quantis, Fisher-Jenks), rótulos com anti-colisão AABB, quadro de estilo flutuante e 10 operações espaciais (`Buffer`, `Interseção`, `União`, `Diferença`, `Recorte`, `Dissolver`, `Centroide`, `Envoltória convexa`, `BBox`, `Simplificar`) + Conversor de Coordenadas.
 - **Exportação cartográfica**: saída `PNG`, `JPEG` e `PDF` híbrido com título, subtítulo, legenda automática, barra de escala, seta de norte, coordenadas e atribuição.
 
