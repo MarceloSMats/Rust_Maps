@@ -22,8 +22,24 @@ pub struct ImageryMetadata {
 /// Retorna metadados estáticos conhecidos para fontes compostas anuais (ex.: `EOX Sentinel-2`).
 #[must_use]
 pub fn static_metadata_for_source(source: &TileSource) -> Option<ImageryMetadata> {
-    if source.id == "eox-sentinel2" || source.url_template.contains("s2cloudless-") {
-        let year = extract_s2_year(&source.url_template).unwrap_or_else(|| "2021".to_owned());
+    if source.id == "eox-sentinel2"
+        || source.id.starts_with("eox-s2-")
+        || source.url_template.contains("s2cloudless-")
+        || source.url_template.contains("s2cloudless_3857")
+    {
+        let year = extract_s2_year(&source.url_template)
+            .or_else(|| {
+                (source.url_template.contains("s2cloudless_3857") || source.id == "eox-s2-2016")
+                    .then(|| "2016–2017".to_owned())
+            })
+            .or_else(|| {
+                source
+                    .id
+                    .strip_prefix("eox-s2-")
+                    .filter(|s| s.len() == 4 && s.chars().all(|c| c.is_ascii_digit()))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "2021".to_owned());
         return Some(ImageryMetadata {
             source_id: source.id.clone(),
             capture_date_br: Some(year),
@@ -276,5 +292,46 @@ mod tests {
         let meta = static_metadata_for_source(&src).unwrap();
         assert!(meta.is_composite);
         assert_eq!(meta.capture_date_br.as_deref(), Some("2021"));
+    }
+
+    #[test]
+    fn retorna_metadado_composto_para_eox_historico_2016_e_2025() {
+        let src_2016 = TileSource {
+            id: "eox-s2-2016".to_owned(),
+            name: "EOX Sentinel-2 Cloudless (2016–2017)".to_owned(),
+            category: SourceCategory::Basemap,
+            url_template: "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg".to_owned(),
+            subdomains: vec![],
+            scheme: TileScheme::Xyz,
+            min_zoom: 0,
+            max_zoom: 15,
+            attribution: "© EOX".to_owned(),
+            built_in: true,
+        };
+        let meta_2016 = static_metadata_for_source(&src_2016).expect("metadado EOX 2016-2017");
+        assert!(meta_2016.is_composite);
+        assert_eq!(meta_2016.capture_date_br.as_deref(), Some("2016–2017"));
+        assert_eq!(meta_2016.resolution_m, Some(10.0));
+        assert_eq!(
+            meta_2016.provider.as_deref(),
+            Some("EOX Sentinel-2 Cloudless")
+        );
+
+        let src_2025 = TileSource {
+            id: "eox-s2-2025".to_owned(),
+            name: "EOX Sentinel-2 Cloudless (2025)".to_owned(),
+            category: SourceCategory::Basemap,
+            url_template: "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg".to_owned(),
+            subdomains: vec![],
+            scheme: TileScheme::Xyz,
+            min_zoom: 0,
+            max_zoom: 15,
+            attribution: "© EOX".to_owned(),
+            built_in: true,
+        };
+        let meta_2025 = static_metadata_for_source(&src_2025).expect("metadado EOX 2025");
+        assert!(meta_2025.is_composite);
+        assert_eq!(meta_2025.capture_date_br.as_deref(), Some("2025"));
+        assert_eq!(meta_2025.resolution_m, Some(10.0));
     }
 }

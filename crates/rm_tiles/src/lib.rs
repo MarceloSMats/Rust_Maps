@@ -1,6 +1,7 @@
 //! Fontes XYZ/TMS, catálogo de mapas base, metadados, Wayback e cache `SQLite` offline do `RustMaps`.
 
 pub mod cache;
+pub mod eox_history;
 pub mod geocode;
 pub mod http;
 pub mod manager;
@@ -15,6 +16,10 @@ pub mod wfs;
 mod winhttp;
 
 pub use cache::{CacheError, CacheStats, DEFAULT_MAX_CACHE_BYTES, TileCache};
+pub use eox_history::{
+    EOX_HISTORY_KV_CACHE_KEY, EOX_WMTS_CAPABILITIES_URL, EoxSentinelRelease,
+    embedded_eox_sentinel_releases, merge_eox_releases, parse_eox_wmts_capabilities,
+};
 pub use geocode::{
     GeocodeProvider, GeocodeResult, build_geocode_url, geocode_cache_key, parse_nominatim_response,
     parse_photon_response, percent_encode_query,
