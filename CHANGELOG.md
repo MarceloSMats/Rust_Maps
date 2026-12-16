@@ -2,6 +2,17 @@
 
 Todas as mudanças notáveis deste projeto são documentadas neste arquivo, seguindo o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.10.0-rc.1] — 2026-12-16 (Pré-release)
+
+### Adicionado
+- **Provedor EOX Sentinel-2 Cloudless nas Imagens Históricas:**
+  - Seletor integrado na barra flutuante de **Imagens Históricas** permitindo alternar entre **Esri Wayback** e **EOX Sentinel-2** (mosaicos anuais sem nuvens com resolução de `10 m`).
+  - Lista embutida imediata (**2016–2017** a **2025**) para uso instantâneo e offline, combinada com descoberta dinâmica de novos anos via `WMTSCapabilities.xml` em cache `SQLite` (`eox_s2_history_v1`) e metadados compostos na barra de status.
+  - Botão rápido **Usar EOX Sentinel-2** nos banners de erro/bloqueio `HTTP 403` do Esri Wayback para alternância em 1 clique em redes corporativas.
+- **Diagnóstico detalhado e fallback de `HTTP 403`:**
+  - Sessão `WinHTTP` dedicada criada com `User-Agent` compatível com navegador (`BrowserCompat`) durante o retry automático de `HTTP 403` no Windows (cobrindo também o túnel `CONNECT` do proxy), acompanhada de `Accept-Language` e `Referer` (`https://livingatlas.arcgis.com/` para domínios `*.arcgis.com`).
+  - Captura do cabeçalho `Server` (`reqwest` e `WinHTTP`) e resumo sanitizado do corpo `HTTP 403` no **Diagnóstico de Rede** e nos eventos `SourceAccessBlocked`, além de sugestão indicando o provedor alternativo **EOX Sentinel-2**.
+
 ## [0.9.2-rc.1] — 2026-12-15 (Pré-release)
 
 ### Corrigido
