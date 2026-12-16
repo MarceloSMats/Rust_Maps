@@ -15,7 +15,7 @@
 
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
-## Fase 2: Aprimoramento de `WinHTTP`/`HttpClient` e Diagnóstico Detalhado de `HTTP 403` (`rm_tiles`)
+## Fase 2: Aprimoramento de `WinHTTP`/`HttpClient` e Diagnóstico Detalhado de `HTTP 403` (`rm_tiles`) [checkpoint: 502ca12]
 
 - [x] Task: Sessão `WinHTTP` dedicada com `BrowserCompat` no retry 403 e cabeçalhos compatíveis (`Accept-Language` / `Referer`) (4f1f62f)
   - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` (com servidor TCP local) validando em `reqwest` e `WinHTTP`: (a) retry automático de `HTTP 403` usa sessão `WinHttpOpen` com `User-Agent` compatível com navegador e envia `Accept-Language`; (b) helper de cabeçalhos extras inclui `Referer: https://livingatlas.arcgis.com/` para hosts `*.arcgis.com` quando em perfil compatível com navegador (e não envia `Referer` indevido para outros domínios); (c) ausência de loop em `HTTP 403` persistente.
@@ -27,7 +27,7 @@
   - [x] Adicionar campo `server_header: Option<String>` em `HttpResponse` (consultando `WINHTTP_QUERY_SERVER` no `WinHTTP` e `SERVER` no `reqwest`), implementar helper `summarize_forbidden_detail` e atualizar `run_connectivity_diagnostics` e `build_diagnostic_suggestion`.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles` e `cargo clippy -p rm_tiles --all-targets -- -D warnings`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 3: Seletor de Provedor e Linha do Tempo EOX Sentinel-2 na UI (`rm_app`), Versionamento e Verificação Final
 
