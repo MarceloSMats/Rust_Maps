@@ -17,10 +17,10 @@
 
 ## Fase 2: Aprimoramento de `WinHTTP`/`HttpClient` e Diagnóstico Detalhado de `HTTP 403` (`rm_tiles`)
 
-- [ ] Task: Sessão `WinHTTP` dedicada com `BrowserCompat` no retry 403 e cabeçalhos compatíveis (`Accept-Language` / `Referer`)
-  - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` (com servidor TCP local) validando em `reqwest` e `WinHTTP`: (a) retry automático de `HTTP 403` usa sessão `WinHttpOpen` com `User-Agent` compatível com navegador e envia `Accept-Language`; (b) helper de cabeçalhos extras inclui `Referer: https://livingatlas.arcgis.com/` para hosts `*.arcgis.com` quando em perfil compatível com navegador (e não envia `Referer` indevido para outros domínios); (c) ausência de loop em `HTTP 403` persistente.
-  - [ ] Evoluir `HttpClient` (`crates/rm_tiles/src/http.rs`) e `WinHttpSession` (`crates/rm_tiles/src/winhttp.rs`) com criação/uso sob demanda da sessão `WinHTTP` `BrowserCompat` (com justificativas `// SAFETY:` preservadas) e envio consistente de `Accept-Language` e `Referer` em ambos os backends.
-  - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles http` e `cargo test -p rm_tiles winhttp`.
+- [x] Task: Sessão `WinHTTP` dedicada com `BrowserCompat` no retry 403 e cabeçalhos compatíveis (`Accept-Language` / `Referer`) (4f1f62f)
+  - [x] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` (com servidor TCP local) validando em `reqwest` e `WinHTTP`: (a) retry automático de `HTTP 403` usa sessão `WinHttpOpen` com `User-Agent` compatível com navegador e envia `Accept-Language`; (b) helper de cabeçalhos extras inclui `Referer: https://livingatlas.arcgis.com/` para hosts `*.arcgis.com` quando em perfil compatível com navegador (e não envia `Referer` indevido para outros domínios); (c) ausência de loop em `HTTP 403` persistente.
+  - [x] Evoluir `HttpClient` (`crates/rm_tiles/src/http.rs`) e `WinHttpSession` (`crates/rm_tiles/src/winhttp.rs`) com criação/uso sob demanda da sessão `WinHTTP` `BrowserCompat` (com justificativas `// SAFETY:` preservadas) e envio consistente de `Accept-Language` e `Referer` em ambos os backends.
+  - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_tiles http` e `cargo test -p rm_tiles winhttp`.
 
 - [ ] Task: Capturar `Server` e resumo do corpo em `HTTP 403` e enriquecer `run_connectivity_diagnostics`
   - [ ] Escrever testes unitários (Red) em `crates/rm_tiles/src/http.rs` cobrindo: (a) extração de `server` e sanitização de `<title>` / texto curto do corpo em respostas `HTTP 403` (truncado em ~120 chars e sem tags HTML) em `reqwest` e `WinHTTP`; (b) formatação do detalhe no `ConnectivityCheckItem` e sugestão atualizada de `build_diagnostic_suggestion` indicando também a opção **EOX Sentinel-2** nas Imagens Históricas quando o Wayback retorna `403`.
