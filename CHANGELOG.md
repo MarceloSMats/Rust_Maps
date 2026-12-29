@@ -2,6 +2,17 @@
 
 Todas as mudanças notáveis deste projeto são documentadas neste arquivo, seguindo o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.11.0-rc.1] — 2026-12-29 (Pré-release)
+
+### Adicionado
+- **Altitude do cursor na barra de status:**
+  - Novo serviço assíncrono `ElevationService` (`rm_app`) que consulta a altitude do terreno sob o cursor (ou centro do mapa) priorizando `GeoTIFF`s locais marcados como DEM ativos em *Meus Lugares*, com fallback para **AWS Terrarium DEM** em cache `SQLite`/LRU e busca online com *debounce* (~150 ms) respeitando o modo Offline.
+  - Exibição compacta em PT-BR ao lado das coordenadas (`Alt: 760 m`, `Alt: …` durante carregamento e `Alt: —` quando indisponível), com tooltip informando a fonte altimétrica utilizada.
+- **Coordenadas e altitude automáticas na tabela de atributos de novos marcadores:**
+  - Preenchimento automático das colunas `latitude` (`Float`, WGS 84), `longitude` (`Float`, WGS 84), `utm` (`Text`, zona + E + N) e `altitude_m` (`Float` com 1 casa decimal ou `Null` quando indisponível) em todos os fluxos de criação de marcador (ferramenta **Marcador**, clique direito *"Criar marcador aqui"*, **Conversor de Coordenadas** e **Pesquisar**).
+  - Enriquecimento assíncrono de `altitude_m` com proteção contra respostas obsoletas, persistência automática em `meus_lugares.gpkg` e preservação do `Ctrl+Z` em passo único.
+  - Sincronização automática de coordenadas e altitude ao mover marcadores em **Editar Vértices** (com restauração completa de geometria e atributos no `Ctrl+Z`) e ampliação da exibição de decimais na Tabela de Atributos para até 6 casas significativas.
+
 ## [0.10.0-rc.1] — 2026-12-16 (Pré-release)
 
 ### Adicionado
