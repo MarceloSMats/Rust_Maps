@@ -7,6 +7,10 @@ use crate::balloon::BalloonWindowState;
 use crate::basemap_dialog::CustomBasemapDialog;
 use crate::coord_converter::{CoordConverterAction, CoordConverterDialog};
 use crate::draw_tools::{ActiveTool, ToolsState, commit_new_feature};
+use crate::elevation_service::{
+    CursorElevationState, ElevationEvent, ElevationService, cursor_altitude_tooltip,
+    format_cursor_altitude,
+};
 use crate::export_image_dialog::{ExportImageDialog, MapExportContext};
 use crate::export_layer_dialog::ExportLayerDialog;
 use crate::import_dialog::{ImportDialog, ImportRequest};
@@ -197,6 +201,11 @@ pub struct RustMapsApp {
     network_test_rx: Option<Receiver<ConnectivityReport>>,
     network_test_report: Option<ConnectivityReport>,
     network_dirty: bool,
+    elevation_service: Option<ElevationService>,
+    cursor_elevation: CursorElevationState,
+    last_elev_query_coord: Option<LonLat>,
+    last_elev_allow_online: Option<bool>,
+    last_elev_dem_paths: Vec<PathBuf>,
 }
 
 impl RustMapsApp {
@@ -214,16 +223,7 @@ impl RustMapsApp {
             persisted.settings.accent,
         );
 
-        let has_wgpu = if let Some(rs) = &cc.wgpu_render_state {
-            let tile_renderer = TileRenderer::new(&rs.device, rs.target_format);
-            let vector_renderer = VectorRenderer::new(&rs.device, rs.target_format);
-            let mut renderer = rs.renderer.write();
-            renderer.callback_resources.insert(tile_renderer);
-            renderer.callback_resources.insert(vector_renderer);
-            true
-        } else {
-            false
-        };
+        let has_wgpu = init_wgpu_renderers(cc.wgpu_render_state.as_ref());
 
         let catalog = BasemapCatalog::load_or_create(paths::default_basemaps_path());
         if let Some(id) = &persisted.settings.active_basemap_id
@@ -235,6 +235,8 @@ impl RustMapsApp {
         set_global_network_config(persisted.settings.network.clone());
         let (tile_manager, raster_engine) =
             spawn_tile_and_raster_engines(&cc.egui_ctx, &persisted.settings);
+        let elev_allow_online = !persisted.settings.manual_offline;
+        let elevation_service = Some(spawn_elevation_service(&cc.egui_ctx, &persisted.settings));
 
         let (places_store, workspace) = open_places_workspace();
 
@@ -303,6 +305,11 @@ impl RustMapsApp {
             network_test_rx: None,
             network_test_report: None,
             network_dirty: false,
+            elevation_service,
+            cursor_elevation: CursorElevationState::Unavailable,
+            last_elev_query_coord: None,
+            last_elev_allow_online: Some(elev_allow_online),
+            last_elev_dem_paths: Vec::new(),
         };
         app.sync_overlays_with_catalog();
         app.reload_persisted_rasters();
@@ -375,7 +382,20 @@ impl RustMapsApp {
             network_test_rx: None,
             network_test_report: None,
             network_dirty: false,
+            elevation_service: None,
+            cursor_elevation: CursorElevationState::Unavailable,
+            last_elev_query_coord: None,
+            last_elev_allow_online: None,
+            last_elev_dem_paths: Vec::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_elevation_service(&mut self, service: ElevationService) {
+        self.elevation_service = Some(service);
+        self.last_elev_query_coord = None;
+        self.last_elev_allow_online = None;
+        self.last_elev_dem_paths.clear();
     }
 
     /// Desenha toda a interface para o frame atual.
@@ -384,6 +404,7 @@ impl RustMapsApp {
         self.drain_tile_events();
         self.drain_raster_events();
         self.drain_import_events();
+        self.drain_elevation_events();
         let wfs_changed = self.wfs_manager.poll_updates(&mut self.workspace);
         let netlink_changed = self.network_links.poll_updates(&mut self.workspace);
         if wfs_changed || netlink_changed {
@@ -394,6 +415,7 @@ impl RustMapsApp {
         let hovering_drop = self.collect_dropped_files(ui.ctx());
         self.process_next_pending_file(ui.ctx());
         self.update_imagery_metadata_debounce(ui.ctx());
+        self.sync_cursor_elevation();
 
         let palette = Palette::new(self.settings.theme_mode, self.settings.accent);
 
@@ -1128,8 +1150,62 @@ impl RustMapsApp {
             .viewport
             .cursor_lonlat
             .unwrap_or(self.viewport.camera.center);
-        if let Some(mgr) = &self.tile_manager {
-            mgr.query_imagery_metadata(source_id, meta_url, coord.lon, coord.lat, zoom);
+        let Some(mgr) = &self.tile_manager else {
+            return;
+        };
+        mgr.query_imagery_metadata(source_id, meta_url, coord.lon, coord.lat, zoom);
+    }
+
+    fn drain_elevation_events(&mut self) {
+        let Some(events) = self
+            .elevation_service
+            .as_ref()
+            .map(ElevationService::drain_events)
+        else {
+            return;
+        };
+        for ev in events {
+            match ev {
+                ElevationEvent::CursorUpdated { state, .. } => {
+                    self.cursor_elevation = state;
+                }
+                ElevationEvent::MarkerReady { .. } => {
+                    // Conectado na Fase 2 (enriquecimento assíncrono de atributos de marcadores).
+                }
+            }
+        }
+    }
+
+    fn sync_cursor_elevation(&mut self) {
+        if self.elevation_service.is_none() {
+            return;
+        }
+        let allow_online = self.connectivity == ConnectivityMode::Online;
+        let dems = self.active_local_dem_paths();
+        let coord = self
+            .viewport
+            .cursor_lonlat
+            .unwrap_or(self.viewport.camera.center);
+
+        let Some(svc) = &self.elevation_service else {
+            return;
+        };
+        if self.last_elev_allow_online != Some(allow_online) {
+            svc.set_allow_online(allow_online);
+            self.last_elev_allow_online = Some(allow_online);
+            self.last_elev_query_coord = None;
+        }
+        if self.last_elev_dem_paths != dems {
+            svc.set_local_dems(dems.clone());
+            self.last_elev_dem_paths = dems;
+            self.last_elev_query_coord = None;
+        }
+        let moved = self.last_elev_query_coord.is_none_or(|prev| {
+            (prev.lon - coord.lon).abs() > 1e-7 || (prev.lat - coord.lat).abs() > 1e-7
+        });
+        if moved {
+            self.last_elev_query_coord = Some(coord);
+            svc.query_cursor(coord);
         }
     }
 
@@ -2263,34 +2339,54 @@ impl RustMapsApp {
                             );
                         }
                         ui.separator();
-                        let display_coord = self
-                            .viewport
-                            .cursor_lonlat
-                            .unwrap_or(self.viewport.camera.center);
-                        let coord_text = format_lonlat(display_coord, self.settings.coord_format);
-                        let coord_resp = ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(coord_text)
-                                        .monospace()
-                                        .small()
-                                        .color(palette.text),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!(
-                                "{}: {}\n{}",
-                                strings::SETTINGS_COORD_FORMAT,
-                                self.settings.coord_format.label(),
-                                strings::STATUS_COORD_CLICK_HINT
-                            ));
-                        if coord_resp.clicked() {
-                            self.settings.coord_format = self.settings.coord_format.next();
-                        }
+                        self.draw_status_cursor_coords_and_altitude(ui, palette);
                     });
                 });
             });
+    }
+
+    fn draw_status_cursor_coords_and_altitude(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        let alt_color = match &self.cursor_elevation {
+            CursorElevationState::Ready { .. } => palette.text,
+            CursorElevationState::Loading | CursorElevationState::Unavailable => palette.muted,
+        };
+        let alt_tip = cursor_altitude_tooltip(
+            &self.cursor_elevation,
+            self.connectivity == ConnectivityMode::Online,
+        );
+        ui.label(
+            RichText::new(format_cursor_altitude(&self.cursor_elevation))
+                .monospace()
+                .small()
+                .color(alt_color),
+        )
+        .on_hover_text(alt_tip);
+        ui.add_space(6.0);
+        let display_coord = self
+            .viewport
+            .cursor_lonlat
+            .unwrap_or(self.viewport.camera.center);
+        let coord_text = format_lonlat(display_coord, self.settings.coord_format);
+        let coord_resp = ui
+            .add(
+                egui::Button::new(
+                    RichText::new(coord_text)
+                        .monospace()
+                        .small()
+                        .color(palette.text),
+                )
+                .frame(false),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "{}: {}\n{}",
+                strings::SETTINGS_COORD_FORMAT,
+                self.settings.coord_format.label(),
+                strings::STATUS_COORD_CLICK_HINT
+            ));
+        if coord_resp.clicked() {
+            self.settings.coord_format = self.settings.coord_format.next();
+        }
     }
 
     fn draw_connectivity_indicator(&mut self, ui: &mut egui::Ui, palette: &Palette) {
@@ -4177,6 +4273,29 @@ const fn user_agent_label(ua: UserAgentPreset) -> &'static str {
     }
 }
 
+fn init_wgpu_renderers(render_state: Option<&eframe::egui_wgpu::RenderState>) -> bool {
+    let Some(rs) = render_state else {
+        return false;
+    };
+    let tile_renderer = TileRenderer::new(&rs.device, rs.target_format);
+    let vector_renderer = VectorRenderer::new(&rs.device, rs.target_format);
+    let mut renderer = rs.renderer.write();
+    renderer.callback_resources.insert(tile_renderer);
+    renderer.callback_resources.insert(vector_renderer);
+    true
+}
+
+fn spawn_elevation_service(egui_ctx: &egui::Context, settings: &AppSettings) -> ElevationService {
+    let elev_wakeup = egui_ctx.clone();
+    ElevationService::spawn(
+        Some(paths::default_cache_db_path()),
+        settings.max_cache_bytes(),
+        !settings.manual_offline,
+        None,
+        Some(Arc::new(move || elev_wakeup.request_repaint())),
+    )
+}
+
 fn spawn_tile_and_raster_engines(
     egui_ctx: &egui::Context,
     settings: &AppSettings,
@@ -5616,5 +5735,152 @@ mod tests {
         assert_eq!(app.wayback.provider, HistoricalProvider::EoxSentinel2);
         assert_eq!(app.wayback.blocked_error, None);
         assert!(app.wayback.active_eox_release().is_some());
+    }
+
+    #[test]
+    fn status_bar_altitude_exibe_estados_ao_lado_das_coordenadas_headless() {
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+
+        let render_texts = |app: &mut RustMapsApp| -> Vec<String> {
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+                out.textures_delta.clear();
+                texts = collect_shape_texts(&out.shapes);
+            }
+            texts
+        };
+
+        app.cursor_elevation = CursorElevationState::Ready {
+            elevation_m: 760.4,
+            source: rm_raster::ElevationSourceKind::TerrariumCache,
+        };
+        let ready_texts = render_texts(&mut app);
+        assert!(
+            ready_texts.iter().any(|t| t == "Alt: 760 m"),
+            "esperado 'Alt: 760 m' na barra de status: {ready_texts:?}"
+        );
+
+        app.cursor_elevation = CursorElevationState::Loading;
+        let loading_texts = render_texts(&mut app);
+        assert!(
+            loading_texts.iter().any(|t| t == "Alt: …"),
+            "esperado 'Alt: …' na barra de status: {loading_texts:?}"
+        );
+
+        app.cursor_elevation = CursorElevationState::Unavailable;
+        let unavail_texts = render_texts(&mut app);
+        assert!(
+            unavail_texts.iter().any(|t| t == "Alt: —"),
+            "esperado 'Alt: —' na barra de status: {unavail_texts:?}"
+        );
+    }
+
+    #[test]
+    fn status_bar_altitude_sincroniza_dem_local_e_modo_offline_headless() {
+        let dir =
+            std::env::temp_dir().join(format!("rm_app_elev_sync_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("criar dir temporario");
+        let dem_path = dir.join("fazenda_alt.tif");
+        crate::elevation_service::tests::write_synthetic_dem_tiff(&dem_path, 842.0);
+
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        let svc = ElevationService::spawn_with_debounce(
+            None,
+            rm_tiles::DEFAULT_MAX_CACHE_BYTES,
+            false,
+            None,
+            Duration::from_millis(20),
+            None,
+        );
+        app.attach_elevation_service(svc);
+        app.settings.local_rasters.push(PersistedRasterLayer {
+            path: dem_path.clone(),
+            name: "Fazenda DEM".to_owned(),
+            visible: true,
+            opacity: 1.0,
+            is_dem: true,
+            style: RasterRenderStyle::DemHypsometric,
+        });
+        app.viewport.cursor_lonlat = Some(LonLat::new(-47.0, -23.0));
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+
+        let start = Instant::now();
+        let mut texts = Vec::new();
+        while start.elapsed() < Duration::from_secs(2) {
+            let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+            out.textures_delta.clear();
+            texts = collect_shape_texts(&out.shapes);
+            if matches!(
+                app.cursor_elevation,
+                CursorElevationState::Ready {
+                    source: rm_raster::ElevationSourceKind::LocalDem(_),
+                    ..
+                }
+            ) && texts.iter().any(|t| t == "Alt: 842 m")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        assert!(
+            matches!(
+                &app.cursor_elevation,
+                CursorElevationState::Ready {
+                    elevation_m,
+                    source: rm_raster::ElevationSourceKind::LocalDem(name),
+                } if (*elevation_m - 842.0).abs() < 0.1 && name == "fazenda_alt.tif"
+            ),
+            "esperado DEM local sincronizado, obtido: {:?}",
+            app.cursor_elevation
+        );
+        assert!(
+            texts.iter().any(|t| t == "Alt: 842 m"),
+            "barra de status deve exibir 'Alt: 842 m': {texts:?}"
+        );
+        assert_eq!(app.last_elev_dem_paths, vec![dem_path.clone()]);
+        assert_eq!(app.last_elev_allow_online, Some(true));
+
+        // Alterna para ManualOffline e AutoOffline -> sincroniza false
+        app.connectivity = ConnectivityMode::ManualOffline;
+        let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+        out.textures_delta.clear();
+        assert_eq!(app.last_elev_allow_online, Some(false));
+
+        app.connectivity = ConnectivityMode::Online;
+        let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+        out.textures_delta.clear();
+        assert_eq!(app.last_elev_allow_online, Some(true));
+
+        app.connectivity = ConnectivityMode::AutoOffline;
+        let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+        out.textures_delta.clear();
+        assert_eq!(app.last_elev_allow_online, Some(false));
+
+        // Desliga is_dem -> remove da lista ativa de DEMs sincronizada
+        app.settings.local_rasters[0].is_dem = false;
+        let mut out = ctx.run_ui(raw, |ui| app.draw_ui(ui));
+        out.textures_delta.clear();
+        assert_eq!(app.last_elev_dem_paths, Vec::<PathBuf>::new());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

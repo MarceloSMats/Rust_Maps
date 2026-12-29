@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Debounce padrão antes de disparar download HTTP de tile `Terrarium` para o cursor.
-#[allow(dead_code)]
 pub const DEFAULT_ONLINE_DEBOUNCE_MS: u64 = 150;
 
 /// Callback invocado pela thread trabalhadora para solicitar repintura da UI.
@@ -53,6 +52,7 @@ enum ElevationCmd {
     SetAllowOnline(bool),
     SetLocalDems(Vec<PathBuf>),
     QueryCursor(LonLat),
+    #[allow(dead_code)]
     QueryMarker {
         layer_id: LayerId,
         feature_id: FeatureId,
@@ -70,7 +70,6 @@ pub struct ElevationService {
 
 impl ElevationService {
     /// Inicia a thread do serviço de elevação com o debounce online padrão.
-    #[allow(dead_code)]
     pub fn spawn(
         cache_path: Option<PathBuf>,
         max_cache_bytes: u64,
@@ -122,7 +121,6 @@ impl ElevationService {
     }
 
     /// Atualiza se downloads HTTP são permitidos em misses de cache.
-    #[allow(dead_code)]
     pub fn set_allow_online(&self, allow_online: bool) {
         let _ = self.cmd_tx.send(ElevationCmd::SetAllowOnline(allow_online));
     }
@@ -138,6 +136,7 @@ impl ElevationService {
     }
 
     /// Enfileira uma consulta prioritária de elevação para um marcador.
+    #[allow(dead_code)]
     pub fn query_marker(&self, layer_id: LayerId, feature_id: FeatureId, lonlat: LonLat) {
         let _ = self.cmd_tx.send(ElevationCmd::QueryMarker {
             layer_id,
@@ -478,7 +477,7 @@ pub fn cursor_altitude_tooltip(state: &CursorElevationState, online_allowed: boo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rm_tiles::{
         DEFAULT_MAX_CACHE_BYTES, DEFAULT_TERRARIUM_ZOOM, encode_terrarium_rgb,
@@ -510,7 +509,7 @@ mod tests {
     }
 
     /// Escreve um `TIFF` `Gray32Float` 2×2 não comprimido acompanhado de `.tfw` e `.prj` (`WGS 84`).
-    fn write_synthetic_dem_tiff(path: &Path, elev: f32) {
+    pub(crate) fn write_synthetic_dem_tiff(path: &Path, elev: f32) {
         let mut buf = Vec::with_capacity(160);
         buf.extend_from_slice(b"II");
         buf.extend_from_slice(&42u16.to_le_bytes());
@@ -822,7 +821,7 @@ mod tests {
                 None,
             );
             svc.query_cursor(cached_ll);
-            let evs = wait_for_events(&svc, Duration::from_secs(2), |evs| {
+            let has_ready = |evs: &[ElevationEvent]| {
                 evs.iter().any(|e| {
                     matches!(
                         e,
@@ -832,17 +831,9 @@ mod tests {
                         }
                     )
                 })
-            });
-            assert!(
-                evs.iter().any(|e| matches!(
-                    e,
-                    ElevationEvent::CursorUpdated {
-                        state: CursorElevationState::Ready { .. },
-                        ..
-                    }
-                )),
-                "esperava aquecer cache online: {evs:?}"
-            );
+            };
+            let evs = wait_for_events(&svc, Duration::from_secs(2), has_ready);
+            assert!(has_ready(&evs), "esperava aquecer cache online: {evs:?}");
         }
         let hits_after_seed = server.hits.load(Ordering::SeqCst);
         assert_eq!(hits_after_seed, 1);
@@ -857,36 +848,28 @@ mod tests {
             None,
         );
         offline.query_cursor(cached_ll);
-        let cached_evs = wait_for_events(&offline, Duration::from_secs(2), |evs| {
+        let has_cache_hit = |evs: &[ElevationEvent]| {
             evs.iter().any(|e| {
                 matches!(
                     e,
                     ElevationEvent::CursorUpdated {
                         state: CursorElevationState::Ready {
+                            elevation_m,
                             source: ElevationSourceKind::TerrariumCache,
-                            ..
                         },
                         ..
-                    }
+                    } if (*elevation_m - 765.0).abs() < 0.1
                 )
             })
-        });
+        };
+        let cached_evs = wait_for_events(&offline, Duration::from_secs(2), has_cache_hit);
         assert!(
-            cached_evs.iter().any(|e| matches!(
-                e,
-                ElevationEvent::CursorUpdated {
-                    state: CursorElevationState::Ready {
-                        elevation_m,
-                        source: ElevationSourceKind::TerrariumCache,
-                    },
-                    ..
-                } if (*elevation_m - 765.0).abs() < 0.1
-            )),
+            has_cache_hit(&cached_evs),
             "esperava hit do SQLite offline: {cached_evs:?}"
         );
 
         offline.query_cursor(uncached_ll);
-        let miss_evs = wait_for_events(&offline, Duration::from_secs(2), |evs| {
+        let is_unavail = |evs: &[ElevationEvent]| {
             evs.iter().any(|e| {
                 matches!(
                     e,
@@ -896,15 +879,10 @@ mod tests {
                     }
                 )
             })
-        });
+        };
+        let miss_evs = wait_for_events(&offline, Duration::from_secs(2), is_unavail);
         assert!(
-            miss_evs.iter().any(|e| matches!(
-                e,
-                ElevationEvent::CursorUpdated {
-                    state: CursorElevationState::Unavailable,
-                    ..
-                }
-            )),
+            is_unavail(&miss_evs),
             "esperava Unavailable offline sem cache: {miss_evs:?}"
         );
         assert_eq!(server.hits.load(Ordering::SeqCst), hits_after_seed);
