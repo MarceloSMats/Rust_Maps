@@ -158,6 +158,17 @@ pub const STATUS_READY: &str = "Pronto";
 pub const STATUS_COORD_CLICK_HINT: &str =
     "Formato de coordenadas — clique para alternar (GD / GMS / UTM)";
 pub const STATUS_BEARING: &str = "Norte";
+pub const STATUS_ALT_PREFIX: &str = "Alt";
+pub const STATUS_ALT_LOADING: &str = "…";
+pub const STATUS_ALT_UNAVAILABLE: &str = "—";
+pub const STATUS_ALT_TOOLTIP_TITLE: &str = "Altitude do terreno sob o cursor";
+pub const STATUS_ALT_TOOLTIP_LOCAL_DEM: &str = "Fonte: DEM local";
+pub const STATUS_ALT_TOOLTIP_TERRARIUM_CACHE: &str = "Fonte: AWS Terrarium DEM (cache offline)";
+pub const STATUS_ALT_TOOLTIP_TERRARIUM_ONLINE: &str = "Fonte: AWS Terrarium DEM (online)";
+pub const STATUS_ALT_TOOLTIP_LOADING: &str = "Carregando elevação do terreno…";
+pub const STATUS_ALT_TOOLTIP_UNAVAILABLE: &str = "Altitude indisponível para esta coordenada.";
+pub const STATUS_ALT_TOOLTIP_OFFLINE: &str =
+    "Modo offline ativo e tile altimétrico ausente no cache local.";
 
 // Configurações
 pub const SETTINGS_TITLE: &str = "Configurações";

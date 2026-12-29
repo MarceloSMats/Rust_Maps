@@ -10,6 +10,7 @@ mod balloon;
 mod basemap_dialog;
 mod coord_converter;
 mod draw_tools;
+mod elevation_service;
 mod export_image_dialog;
 mod export_layer_dialog;
 mod import_dialog;
