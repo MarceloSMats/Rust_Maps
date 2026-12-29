@@ -4,12 +4,12 @@
 
 **Visualizador e editor geoespacial desktop offline-first, leve e rápido — estilo Google Earth Pro, 100% em Rust.**
 
-[![Versão](https://img.shields.io/badge/version-0.10.0--rc.1-blue.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
+[![Versão](https://img.shields.io/badge/version-0.11.0--rc.1-blue.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green.svg)](LICENSE-MIT)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/MarceloSMats/Rust_Maps/release.yml?branch=main)](https://github.com/MarceloSMats/Rust_Maps/actions)
-[![Tamanho](https://img.shields.io/badge/binary-26.48%20MB-brightgreen.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
+[![Tamanho](https://img.shields.io/badge/binary-26.53%20MB-brightgreen.svg)](https://github.com/MarceloSMats/Rust_Maps/releases)
 
 [📥 **Download Latest Release**](https://github.com/MarceloSMats/Rust_Maps/releases/latest) • [📖 **Documentação**](#-documentação) • [🐛 **Reportar Bug**](https://github.com/MarceloSMats/Rust_Maps/issues) • [💡 **Solicitar Feature**](https://github.com/MarceloSMats/Rust_Maps/issues/new?template=feature_request.md)
 
@@ -69,6 +69,7 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 - **Motor de pirâmide assíncrono** em SQLite (`RasterTileEngine`) com reprojeção para Web Mercator
 - Estilos DEM: **Hipsométrico**, **Terreno**, **Escala de cinza**
 - **Perfil de elevação geodésico** (`V`) — prioriza DEM local, fallback AWS Terrarium DEM, marcador sincronizado no mapa, exportação PNG do gráfico
+- **Altitude do cursor na barra de status** — consulta assíncrona contínua ao lado das coordenadas (`Alt: <N> m`), priorizando DEM local com fallback **AWS Terrarium DEM** em cache `SQLite`/LRU e *debounce* online (~150 ms) respeitando o modo Offline
 
 ### ✏️ Edição, Simbologia e Análise
 
@@ -79,7 +80,7 @@ O **RustMaps** é um visualizador e editor geoespacial desktop **offline-first**
 | **Simbologia** | Simples, **Categorizada** (valores únicos), **Graduada** (Intervalos Iguais, Quantis, Fisher-Jenks) |
 | **Rótulos** | Expressão de campo, anti-colisão AABB, halo, offset, prioridade, override por feição |
 | **Quadro de estilo flutuante** | Janela ancorada à direita, segue seleção, abre via menu de contexto/cabeçalho da camada |
-| **Tabela de atributos** | Virtualizada (milhões de linhas), ordenação, filtro, seleção sincronizada com mapa |
+| **Tabela de atributos** | Virtualizada (milhões de linhas), ordenação, filtro, seleção sincronizada com mapa, preenchimento automático de `latitude`, `longitude`, `utm` e `altitude_m` em novos marcadores (com sincronização em **Editar Vértices**) |
 | **Análise Geoespacial (10 ops)** | Buffer geodésico, Interseção, União, Diferença, Recorte, Dissolver, Centroide, Envoltória convexa, BBox, Simplificar (Douglas-Peucker / Visvalingam) |
 | **Conversor de Coordenadas** (`K`) | DD ↔ GMS ↔ UTM (WGS 84 / SIRGAS 2000) — formato `ZONA[N/S] ESTE.xxE NORTE.xxN` |
 | **Régua geodésica** | Distância, azimute, área, perímetro — *snap* a vértices, `Alt` ignora temporariamente |
@@ -215,13 +216,13 @@ crates/
 
 ## 🎯 Metas de Desempenho (Invariantes)
 
-| Métrica | Meta | Atual (v0.10.0-rc.1) |
+| Métrica | Meta | Atual (v0.11.0-rc.1) |
 | --------- | ------ | --------------------- |
-| **Tamanho do binário** | < 30 MB | **26.48 MB** ✅ |
-| **RAM ociosa** (basemap aberto) | < 150 MB | **~7.61 MB (headless) / ~80 MB (GUI)** ✅ |
-| **Startup** (`--self-test` aquecido) | < 1 s | **93.4 ms** ✅ |
+| **Tamanho do binário** | < 30 MB | **26.53 MB** ✅ |
+| **RAM ociosa** (basemap aberto) | < 150 MB | **~5.45 MB (headless) / ~80 MB (GUI)** ✅ |
+| **Startup** (`--self-test` aquecido) | < 1 s | **83.2 ms** ✅ |
 | **Navegação** (100k feições) | 60 FPS | ✅ |
-| **Import SHP 100k polígonos + tesselação** | < 3 s | **182 ms** ✅ |
+| **Import SHP 100k polígonos + tesselação** | < 3 s | **141 ms** ✅ |
 
 ---
 
