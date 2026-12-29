@@ -30,6 +30,58 @@ const MIDPOINT_HIT_PX: f32 = 9.0;
 /// Raio de aderência (snap) da régua geodésica em pixels de tela.
 pub const RULER_SNAP_TOLERANCE_PX: f64 = 14.0;
 
+/// Nome da coluna automática de latitude (`WGS 84`) em marcadores.
+pub const ATTR_LATITUDE: &str = "latitude";
+/// Nome da coluna automática de longitude (`WGS 84`) em marcadores.
+pub const ATTR_LONGITUDE: &str = "longitude";
+/// Nome da coluna automática de coordenada `UTM` em marcadores.
+pub const ATTR_UTM: &str = "utm";
+/// Nome da coluna automática de altitude em metros em marcadores.
+pub const ATTR_ALTITUDE_M: &str = "altitude_m";
+
+/// Arredonda uma altitude finita em metros para 1 casa decimal (normalizando `-0.0`).
+#[must_use]
+pub fn round_altitude_m(elev_m: f64) -> Option<f64> {
+    if !elev_m.is_finite() {
+        return None;
+    }
+    let rounded = (elev_m * 10.0).round() / 10.0;
+    Some(if rounded == 0.0 { 0.0 } else { rounded })
+}
+
+/// Preenche os atributos automáticos (`latitude`, `longitude`, `utm`, `altitude_m`) de um marcador.
+pub fn populate_placemark_attributes(feature: &mut Feature, ll: LonLat, elevation_m: Option<f64>) {
+    feature
+        .attributes
+        .insert(ATTR_LATITUDE.to_owned(), AttrValue::Float(ll.lat));
+    feature
+        .attributes
+        .insert(ATTR_LONGITUDE.to_owned(), AttrValue::Float(ll.lon));
+    feature.attributes.insert(
+        ATTR_UTM.to_owned(),
+        AttrValue::Text(rm_crs::format_lonlat(ll, rm_crs::CoordFormat::Utm)),
+    );
+    let alt_value = elevation_m
+        .and_then(round_altitude_m)
+        .map_or(AttrValue::Null, AttrValue::Float);
+    feature
+        .attributes
+        .insert(ATTR_ALTITUDE_M.to_owned(), alt_value);
+}
+
+/// Se `feature` for `Geometry::Point`, atualiza seus atributos automáticos e retorna `Some(ll)`.
+pub fn sync_placemark_attributes_if_point(
+    feature: &mut Feature,
+    elevation_m: Option<f64>,
+) -> Option<LonLat> {
+    let Geometry::Point(pt) = feature.geometry else {
+        return None;
+    };
+    let ll = LonLat::new(pt.x(), pt.y());
+    populate_placemark_attributes(feature, ll, elevation_m);
+    Some(ll)
+}
+
 /// Ferramenta ativa no mapa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveTool {
@@ -1246,10 +1298,12 @@ pub(crate) fn commit_new_feature(
 }
 
 fn create_point_feature(ll: LonLat, index: usize) -> Feature {
-    Feature::new(
+    let mut feat = Feature::new(
         format!("{} {index}", strings::DRAW_PLACEMARK_DEFAULT),
         Geometry::Point(Point::new(ll.lon, ll.lat)),
-    )
+    );
+    populate_placemark_attributes(&mut feat, ll, None);
+    feat
 }
 
 fn create_path_feature(pts: &[LonLat], index: usize) -> Feature {
@@ -2705,5 +2759,74 @@ mod tests {
         assert!(history.undo(&mut workspace));
         assert_eq!(workspace.root_children, [] as [NodeId; 0]);
         assert!(workspace.layers.is_empty());
+    }
+
+    #[test]
+    fn placemark_attributes_e_arredondamento_altitude() {
+        assert_eq!(round_altitude_m(760.44), Some(760.4));
+        assert_eq!(round_altitude_m(-12.36), Some(-12.4));
+        assert_eq!(round_altitude_m(-0.02), Some(0.0));
+        assert_eq!(round_altitude_m(f64::NAN), None);
+        assert_eq!(round_altitude_m(f64::INFINITY), None);
+
+        let ll = LonLat::new(-46.633_308, -23.550_520);
+        let mut pt = Feature::new("Ponto Teste", Geometry::Point(Point::new(ll.lon, ll.lat)));
+        populate_placemark_attributes(&mut pt, ll, Some(760.44));
+        assert_eq!(
+            pt.attributes.get(ATTR_LATITUDE),
+            Some(&AttrValue::Float(ll.lat))
+        );
+        assert_eq!(
+            pt.attributes.get(ATTR_LONGITUDE),
+            Some(&AttrValue::Float(ll.lon))
+        );
+        assert_eq!(
+            pt.attributes.get(ATTR_UTM),
+            Some(&AttrValue::Text(rm_crs::format_lonlat(
+                ll,
+                rm_crs::CoordFormat::Utm
+            )))
+        );
+        assert_eq!(
+            pt.attributes.get(ATTR_ALTITUDE_M),
+            Some(&AttrValue::Float(760.4))
+        );
+
+        let mut pt_null =
+            Feature::new("Ponto Sem Alt", Geometry::Point(Point::new(ll.lon, ll.lat)));
+        populate_placemark_attributes(&mut pt_null, ll, None);
+        assert_eq!(
+            pt_null.attributes.get(ATTR_ALTITUDE_M),
+            Some(&AttrValue::Null)
+        );
+
+        let moved_ll = LonLat::new(-46.64, -23.56);
+        pt.geometry = Geometry::Point(Point::new(moved_ll.lon, moved_ll.lat));
+        assert_eq!(
+            sync_placemark_attributes_if_point(&mut pt, None),
+            Some(moved_ll)
+        );
+        assert_eq!(
+            pt.attributes.get(ATTR_LATITUDE),
+            Some(&AttrValue::Float(moved_ll.lat))
+        );
+        assert_eq!(
+            pt.attributes.get(ATTR_LONGITUDE),
+            Some(&AttrValue::Float(moved_ll.lon))
+        );
+        assert_eq!(pt.attributes.get(ATTR_ALTITUDE_M), Some(&AttrValue::Null));
+
+        let mut line = Feature::new(
+            "Linha",
+            Geometry::LineString(LineString::from(vec![
+                Coord { x: 0.0, y: 0.0 },
+                Coord { x: 1.0, y: 1.0 },
+            ])),
+        );
+        assert_eq!(
+            sync_placemark_attributes_if_point(&mut line, Some(100.0)),
+            None
+        );
+        assert!(line.attributes.is_empty());
     }
 }

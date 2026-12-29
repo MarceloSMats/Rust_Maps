@@ -466,10 +466,15 @@ fn format_attr_value(val: &AttrValue) -> String {
     match val {
         AttrValue::Text(s) => s.clone(),
         AttrValue::Int(i) => i.to_string(),
-        AttrValue::Float(f) => format!("{f:.4}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned(),
+        AttrValue::Float(f) => {
+            let raw = format!("{f:.6}");
+            let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+            if trimmed == "-0" || trimmed.is_empty() {
+                "0".to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        }
         AttrValue::Bool(b) => (if *b { "true" } else { "false" }).to_owned(),
         AttrValue::Null => String::new(),
     }
@@ -522,5 +527,26 @@ const fn geom_label(kind: GeometryKind) -> &'static str {
         GeometryKind::Line => "Linha",
         GeometryKind::Polygon => "Polígono",
         GeometryKind::Mixed => "Misto",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formata_floats_com_precisao_de_coordenadas_e_altitude() {
+        assert_eq!(
+            format_attr_value(&AttrValue::Float(-23.550_520)),
+            "-23.55052"
+        );
+        assert_eq!(
+            format_attr_value(&AttrValue::Float(-46.633_308)),
+            "-46.633308"
+        );
+        assert_eq!(format_attr_value(&AttrValue::Float(760.4)), "760.4");
+        assert_eq!(format_attr_value(&AttrValue::Float(760.0)), "760");
+        assert_eq!(format_attr_value(&AttrValue::Float(-0.0)), "0");
+        assert_eq!(format_attr_value(&AttrValue::Null), "");
     }
 }

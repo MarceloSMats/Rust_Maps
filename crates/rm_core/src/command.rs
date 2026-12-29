@@ -1525,4 +1525,15 @@ mod tests {
             .is_none()
         );
     }
+
+    #[test]
+    fn mark_dirty_sinaliza_alteracao_sem_alterar_pilha_undo() {
+        let mut history = CommandHistory::default();
+        assert!(!history.take_dirty());
+        assert!(!history.can_undo());
+        history.mark_dirty();
+        assert!(history.take_dirty());
+        assert!(!history.take_dirty());
+        assert!(!history.can_undo());
+    }
 }
