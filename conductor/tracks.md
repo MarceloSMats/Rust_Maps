@@ -25,3 +25,8 @@
 
 - [x] **Track: Imagens Históricas EOX Sentinel-2 Cloudless e Aprimoramento de Diagnóstico/WinHTTP para HTTP 403**
   *Link: [./tracks/eox_sentinel_history_20261216/index.md](./tracks/eox_sentinel_history_20261216/index.md)*
+
+---
+
+- [ ] **Track: Altitude do Cursor na Barra de Status e Atributos de Coordenadas/Altitude em Novos Marcadores**
+  *Link: [./tracks/cursor_altitude_placemark_attrs_20261229/index.md](./tracks/cursor_altitude_placemark_attrs_20261229/index.md)*
