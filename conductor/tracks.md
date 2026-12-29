@@ -28,5 +28,5 @@
 
 ---
 
-- [ ] **Track: Altitude do Cursor na Barra de Status e Atributos de Coordenadas/Altitude em Novos Marcadores**
+- [~] **Track: Altitude do Cursor na Barra de Status e Atributos de Coordenadas/Altitude em Novos Marcadores**
   *Link: [./tracks/cursor_altitude_placemark_attrs_20261229/index.md](./tracks/cursor_altitude_placemark_attrs_20261229/index.md)*
