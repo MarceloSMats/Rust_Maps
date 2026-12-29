@@ -52,7 +52,6 @@ enum ElevationCmd {
     SetAllowOnline(bool),
     SetLocalDems(Vec<PathBuf>),
     QueryCursor(LonLat),
-    #[allow(dead_code)]
     QueryMarker {
         layer_id: LayerId,
         feature_id: FeatureId,
@@ -136,7 +135,6 @@ impl ElevationService {
     }
 
     /// Enfileira uma consulta prioritária de elevação para um marcador.
-    #[allow(dead_code)]
     pub fn query_marker(&self, layer_id: LayerId, feature_id: FeatureId, lonlat: LonLat) {
         let _ = self.cmd_tx.send(ElevationCmd::QueryMarker {
             layer_id,

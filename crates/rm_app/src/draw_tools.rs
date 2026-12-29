@@ -161,9 +161,15 @@ pub struct ToolsState {
     ruler_circle_locked: bool,
     /// Vértice de polígono atualmente aderido pelo cursor na ferramenta Régua.
     pub ruler_snap_vertex: Option<LonLat>,
+    pending_placemark_elevations: Vec<(LayerId, FeatureId, LonLat)>,
 }
 
 impl ToolsState {
+    /// Drena marcadores recém-criados ou movidos aguardando consulta assíncrona de altitude.
+    pub fn take_pending_placemark_elevations(&mut self) -> Vec<(LayerId, FeatureId, LonLat)> {
+        std::mem::take(&mut self.pending_placemark_elevations)
+    }
+
     /// Cancela qualquer rascunho ou arrasto em andamento ao trocar/cancelar ferramenta.
     pub fn cancel_active(&mut self, workspace: &mut WorkspaceState, places: &PlacesPanelState) {
         self.restore_pending_drag(workspace, places);
@@ -232,7 +238,11 @@ impl ToolsState {
             ActiveTool::Placemark => {
                 if let Some(ll) = output.clicked_lonlat {
                     let feature = create_point_feature(ll, next_feature_num(workspace));
-                    commit_new_feature(feature, workspace, history, places);
+                    if let Some((lid, fid)) =
+                        commit_new_feature(feature, workspace, history, places)
+                    {
+                        self.pending_placemark_elevations.push((lid, fid, ll));
+                    }
                 }
             }
             ActiveTool::Path => {
@@ -598,14 +608,15 @@ impl ToolsState {
         let original = match drag {
             EditDrag::Vertex { original, .. } | EditDrag::MoveFeature { original, .. } => original,
         };
-        if let Some(current) = workspace
+        if let Some(mut current) = workspace
             .layers
             .get(&layer_id)
             .and_then(|l| l.features.iter().find(|f| f.id == feature_id))
             .cloned()
             && current != original
         {
-            history.execute(
+            let moved_point = sync_placemark_attributes_if_point(&mut current, None);
+            if history.execute(
                 WorkspaceCommand::UpdateFeature {
                     layer_id,
                     feature_id,
@@ -613,7 +624,11 @@ impl ToolsState {
                     after: Box::new(current),
                 },
                 workspace,
-            );
+            ) && let Some(new_ll) = moved_point
+            {
+                self.pending_placemark_elevations
+                    .push((layer_id, feature_id, new_ll));
+            }
         }
     }
 
@@ -1220,7 +1235,7 @@ pub(crate) fn commit_new_feature(
     workspace: &mut WorkspaceState,
     history: &mut CommandHistory,
     places: &mut PlacesPanelState,
-) {
+) -> Option<(LayerId, FeatureId)> {
     let layer_name = {
         let trimmed = feature.name.trim();
         if trimmed.is_empty() {
@@ -1261,6 +1276,7 @@ pub(crate) fn commit_new_feature(
                 }
                 places.selected_node = Some(folder_id);
                 places.selected_features = vec![(layer_id, fid)];
+                return Some((layer_id, fid));
             }
         }
         Some((target_layer_node_id, TreeNodeKind::Layer(_))) => {
@@ -1277,6 +1293,7 @@ pub(crate) fn commit_new_feature(
                 places.selected_node = Some(folder_id);
                 places.start_rename(folder_id, workspace);
                 places.selected_features = vec![(layer_id, fid)];
+                return Some((layer_id, fid));
             }
         }
         None => {
@@ -1292,9 +1309,11 @@ pub(crate) fn commit_new_feature(
             ) {
                 places.selected_node = Some(new_node_id);
                 places.selected_features = vec![(layer_id, fid)];
+                return Some((layer_id, fid));
             }
         }
     }
+    None
 }
 
 fn create_point_feature(ll: LonLat, index: usize) -> Feature {

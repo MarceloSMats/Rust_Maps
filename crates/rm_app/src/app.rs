@@ -203,6 +203,7 @@ pub struct RustMapsApp {
     network_dirty: bool,
     elevation_service: Option<ElevationService>,
     cursor_elevation: CursorElevationState,
+    last_cursor_elev_coord: Option<LonLat>,
     last_elev_query_coord: Option<LonLat>,
     last_elev_allow_online: Option<bool>,
     last_elev_dem_paths: Vec<PathBuf>,
@@ -307,6 +308,7 @@ impl RustMapsApp {
             network_dirty: false,
             elevation_service,
             cursor_elevation: CursorElevationState::Unavailable,
+            last_cursor_elev_coord: None,
             last_elev_query_coord: None,
             last_elev_allow_online: Some(elev_allow_online),
             last_elev_dem_paths: Vec::new(),
@@ -384,6 +386,7 @@ impl RustMapsApp {
             network_dirty: false,
             elevation_service: None,
             cursor_elevation: CursorElevationState::Unavailable,
+            last_cursor_elev_coord: None,
             last_elev_query_coord: None,
             last_elev_allow_online: None,
             last_elev_dem_paths: Vec::new(),
@@ -393,6 +396,7 @@ impl RustMapsApp {
     #[cfg(test)]
     pub(crate) fn attach_elevation_service(&mut self, service: ElevationService) {
         self.elevation_service = Some(service);
+        self.last_cursor_elev_coord = None;
         self.last_elev_query_coord = None;
         self.last_elev_allow_online = None;
         self.last_elev_dem_paths.clear();
@@ -654,6 +658,9 @@ impl RustMapsApp {
             &mut self.places_panel,
             &mut self.spatial_cache,
         );
+        for (lid, fid, ll) in self.tools.take_pending_placemark_elevations() {
+            self.enqueue_or_apply_marker_elevation(lid, fid, ll);
+        }
 
         let overlay_painter = ctx
             .layer_painter(egui::LayerId::new(
@@ -1166,27 +1173,30 @@ impl RustMapsApp {
         };
         for ev in events {
             match ev {
-                ElevationEvent::CursorUpdated { state, .. } => {
+                ElevationEvent::CursorUpdated { lonlat, state } => {
+                    self.last_cursor_elev_coord =
+                        matches!(state, CursorElevationState::Ready { .. }).then_some(lonlat);
                     self.cursor_elevation = state;
                 }
-                ElevationEvent::MarkerReady { .. } => {
-                    // Conectado na Fase 2 (enriquecimento assíncrono de atributos de marcadores).
+                ElevationEvent::MarkerReady {
+                    layer_id,
+                    feature_id,
+                    lonlat,
+                    elevation_m,
+                    ..
+                } => {
+                    self.apply_marker_elevation(layer_id, feature_id, lonlat, elevation_m);
                 }
             }
         }
     }
 
-    fn sync_cursor_elevation(&mut self) {
+    fn sync_elevation_service_config(&mut self) {
         if self.elevation_service.is_none() {
             return;
         }
         let allow_online = self.connectivity == ConnectivityMode::Online;
         let dems = self.active_local_dem_paths();
-        let coord = self
-            .viewport
-            .cursor_lonlat
-            .unwrap_or(self.viewport.camera.center);
-
         let Some(svc) = &self.elevation_service else {
             return;
         };
@@ -1200,13 +1210,79 @@ impl RustMapsApp {
             self.last_elev_dem_paths = dems;
             self.last_elev_query_coord = None;
         }
+    }
+
+    fn sync_cursor_elevation(&mut self) {
+        if self.elevation_service.is_none() {
+            return;
+        }
+        self.sync_elevation_service_config();
+        let coord = self
+            .viewport
+            .cursor_lonlat
+            .unwrap_or(self.viewport.camera.center);
         let moved = self.last_elev_query_coord.is_none_or(|prev| {
             (prev.lon - coord.lon).abs() > 1e-7 || (prev.lat - coord.lat).abs() > 1e-7
         });
-        if moved {
+        if moved && let Some(svc) = &self.elevation_service {
             self.last_elev_query_coord = Some(coord);
             svc.query_cursor(coord);
         }
+    }
+
+    fn known_altitude_for(&self, ll: LonLat) -> Option<f64> {
+        let CursorElevationState::Ready { elevation_m, .. } = self.cursor_elevation else {
+            return None;
+        };
+        let known_ll = self.last_cursor_elev_coord?;
+        ((known_ll.lon - ll.lon).abs() <= 1e-6 && (known_ll.lat - ll.lat).abs() <= 1e-6)
+            .then_some(elevation_m)
+    }
+
+    fn enqueue_or_apply_marker_elevation(
+        &mut self,
+        layer_id: LayerId,
+        feature_id: FeatureId,
+        lonlat: LonLat,
+    ) {
+        if let Some(elev) = self.known_altitude_for(lonlat) {
+            self.apply_marker_elevation(layer_id, feature_id, lonlat, Some(elev));
+            return;
+        }
+        self.sync_elevation_service_config();
+        if let Some(svc) = &self.elevation_service {
+            svc.query_marker(layer_id, feature_id, lonlat);
+        }
+    }
+
+    fn apply_marker_elevation(
+        &mut self,
+        layer_id: LayerId,
+        feature_id: FeatureId,
+        lonlat: LonLat,
+        elevation_m: Option<f64>,
+    ) {
+        let Some(elev) = elevation_m.and_then(crate::draw_tools::round_altitude_m) else {
+            return;
+        };
+        let Some(layer) = self.workspace.layers.get_mut(&layer_id) else {
+            return;
+        };
+        let Some(feat) = layer.features.iter_mut().find(|f| f.id == feature_id) else {
+            return;
+        };
+        let geo_types::Geometry::Point(pt) = feat.geometry else {
+            return;
+        };
+        if (pt.x() - lonlat.lon).abs() > 1e-9 || (pt.y() - lonlat.lat).abs() > 1e-9 {
+            return;
+        }
+        feat.attributes.insert(
+            crate::draw_tools::ATTR_ALTITUDE_M.to_owned(),
+            rm_core::AttrValue::Float(elev),
+        );
+        layer.bump_revision();
+        self.history.mark_dirty();
     }
 
     fn drain_tile_events(&mut self) {
@@ -1860,12 +1936,17 @@ impl RustMapsApp {
             geo_types::Geometry::Point(geo_types::Point::new(lonlat.lon, lonlat.lat)),
         );
         feat.description = description;
-        commit_new_feature(
+        let immediate_elev = self.known_altitude_for(lonlat);
+        crate::draw_tools::populate_placemark_attributes(&mut feat, lonlat, immediate_elev);
+        if let Some((lid, fid)) = commit_new_feature(
             feat,
             &mut self.workspace,
             &mut self.history,
             &mut self.places_panel,
-        );
+        ) && immediate_elev.is_none()
+        {
+            self.enqueue_or_apply_marker_elevation(lid, fid, lonlat);
+        }
         self.viewport
             .camera
             .fly_to(lonlat, self.viewport.camera.zoom().max(14.0));
@@ -5883,5 +5964,216 @@ mod tests {
         assert_eq!(app.last_elev_dem_paths, Vec::<PathBuf>::new());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn marcador_atributos_todos_os_fluxos_e_enriquecimento_assincrono_headless() {
+        use crate::draw_tools::{ATTR_ALTITUDE_M, ATTR_LATITUDE, ATTR_LONGITUDE, ATTR_UTM};
+        use rm_core::AttrValue;
+
+        let dir =
+            std::env::temp_dir().join(format!("rm_app_marker_attrs_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("criar dir temporario");
+        let dem_path = dir.join("marcador_dem.tif");
+        crate::elevation_service::tests::write_synthetic_dem_tiff(&dem_path, 731.26);
+
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        let svc = ElevationService::spawn_with_debounce(
+            None,
+            rm_tiles::DEFAULT_MAX_CACHE_BYTES,
+            false,
+            None,
+            Duration::from_millis(20),
+            None,
+        );
+        app.attach_elevation_service(svc);
+        app.settings.local_rasters.push(PersistedRasterLayer {
+            path: dem_path,
+            name: "Marcador DEM".to_owned(),
+            visible: true,
+            opacity: 1.0,
+            is_dem: true,
+            style: RasterRenderStyle::DemHypsometric,
+        });
+
+        let ll = LonLat::new(-47.0, -23.0);
+        let expected_utm = format_lonlat(ll, CoordFormat::Utm);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+
+        // 1) Popup de clique direito ("Criar marcador aqui")
+        app.finish_coord_popup_placemark(&ctx, "Via Popup", ll);
+        // 2) Conversor de Coordenadas
+        app.handle_coord_converter_action(CoordConverterAction::CreatePlacemark {
+            name: "Via Conversor".to_owned(),
+            lonlat: ll,
+            description: "desc".to_owned(),
+        });
+        // 3) Pesquisa
+        app.handle_search_action(SearchAction::CreatePlacemark {
+            name: "Via Pesquisa".to_owned(),
+            lonlat: ll,
+            description: String::new(),
+        });
+        // 4) Ferramenta Marcador (clique no mapa)
+        let map_output = crate::viewport::MapOutput {
+            map_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0)),
+            clicked_lonlat: Some(ll),
+            ..Default::default()
+        };
+        app.active_tool = ActiveTool::Placemark;
+        app.draw_tool_overlays_and_panels(
+            &ctx,
+            &Palette::new(ThemeMode::Dark, Accent::Blue),
+            &map_output,
+        );
+
+        assert_eq!(app.workspace.layers.len(), 4);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_ui(ui));
+            out.textures_delta.clear();
+            let all_have_alt = app.workspace.layers.values().all(|layer| {
+                layer.features.iter().all(|f| {
+                    matches!(f.attributes.get(ATTR_ALTITUDE_M), Some(AttrValue::Float(a)) if (*a - 731.3).abs() < 0.05)
+                })
+            });
+            if all_have_alt {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        for layer in app.workspace.layers.values() {
+            let feat = &layer.features[0];
+            assert_eq!(
+                feat.attributes.get(ATTR_LATITUDE),
+                Some(&AttrValue::Float(ll.lat))
+            );
+            assert_eq!(
+                feat.attributes.get(ATTR_LONGITUDE),
+                Some(&AttrValue::Float(ll.lon))
+            );
+            assert_eq!(
+                feat.attributes.get(ATTR_UTM),
+                Some(&AttrValue::Text(expected_utm.clone()))
+            );
+            assert!(
+                matches!(feat.attributes.get(ATTR_ALTITUDE_M), Some(AttrValue::Float(a)) if (*a - 731.3).abs() < 0.05),
+                "marcador '{}' sem altitude_m preenchida: {:?}",
+                feat.name,
+                feat.attributes
+            );
+        }
+
+        // Um único Ctrl+Z deve desfazer a criação do último marcador (sem passo extra de altitude)
+        assert!(app.history.undo(&mut app.workspace));
+        assert_eq!(app.workspace.layers.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn marcador_atributos_ignora_evento_obsoleto_e_marca_dirty_sem_undo_extra() {
+        use crate::draw_tools::{ATTR_ALTITUDE_M, ATTR_LATITUDE, ATTR_LONGITUDE, ATTR_UTM};
+        use rm_core::AttrValue;
+
+        let ctx = egui::Context::default();
+        let mut app = RustMapsApp::new_headless(&ctx);
+        let ll = LonLat::new(-46.633_308, -23.550_520);
+        app.create_placemark_at("P1".to_owned(), ll, String::new());
+        let (&lid, layer) = app.workspace.layers.iter().next().expect("camada");
+        let fid = layer.features[0].id;
+        assert!(app.history.take_dirty());
+        let rev_before = layer.revision;
+
+        // Evento válido para a coordenada atual -> atualiza altitude_m, bump_revision e mark_dirty
+        app.apply_marker_elevation(lid, fid, ll, Some(801.24));
+        let layer_after = &app.workspace.layers[&lid];
+        assert_eq!(
+            layer_after.features[0].attributes.get(ATTR_ALTITUDE_M),
+            Some(&AttrValue::Float(801.2))
+        );
+        assert!(layer_after.revision > rev_before);
+        assert!(app.history.take_dirty());
+
+        // Move marcador em EditVertices e testa evento obsoleto + Undo restaurando geometria e atributos
+        let new_ll = LonLat::new(-46.70, -23.60);
+        app.active_tool = ActiveTool::EditVertices;
+        app.places_panel.selected_features = vec![(lid, fid)];
+        let map_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+        let down = crate::viewport::MapOutput {
+            map_rect,
+            pointer_down_at: Some(ll),
+            ..Default::default()
+        };
+        app.viewport.camera.center = ll;
+        app.viewport.camera.zoom = 14.0;
+        let palette = Palette::new(ThemeMode::Dark, Accent::Blue);
+        app.draw_tool_overlays_and_panels(&ctx, &palette, &down);
+        let drag = crate::viewport::MapOutput {
+            map_rect,
+            pointer_dragged_at: Some(new_ll),
+            pointer_released_at: Some(new_ll),
+            ..Default::default()
+        };
+        app.draw_tool_overlays_and_panels(&ctx, &palette, &drag);
+
+        let moved_feat = &app.workspace.layers[&lid].features[0];
+        assert_eq!(
+            moved_feat.attributes.get(ATTR_LATITUDE),
+            Some(&AttrValue::Float(new_ll.lat))
+        );
+        assert_eq!(
+            moved_feat.attributes.get(ATTR_LONGITUDE),
+            Some(&AttrValue::Float(new_ll.lon))
+        );
+        assert_eq!(
+            moved_feat.attributes.get(ATTR_UTM),
+            Some(&AttrValue::Text(format_lonlat(new_ll, CoordFormat::Utm)))
+        );
+        assert_eq!(
+            moved_feat.attributes.get(ATTR_ALTITUDE_M),
+            Some(&AttrValue::Null)
+        );
+
+        // Evento obsoleto da posição antiga deve ser ignorado!
+        app.apply_marker_elevation(lid, fid, ll, Some(999.0));
+        assert_eq!(
+            app.workspace.layers[&lid].features[0]
+                .attributes
+                .get(ATTR_ALTITUDE_M),
+            Some(&AttrValue::Null)
+        );
+
+        // Evento para marcador inexistente/excluído não deve dar pânico
+        app.apply_marker_elevation(LayerId::new(), FeatureId::new(), ll, Some(500.0));
+
+        // Undo restaura tanto a geometria quanto os atributos originais
+        assert!(app.history.undo(&mut app.workspace));
+        let restored = &app.workspace.layers[&lid].features[0];
+        assert_eq!(
+            restored.attributes.get(ATTR_LATITUDE),
+            Some(&AttrValue::Float(ll.lat))
+        );
+        assert_eq!(
+            restored.attributes.get(ATTR_LONGITUDE),
+            Some(&AttrValue::Float(ll.lon))
+        );
+        assert_eq!(
+            restored.attributes.get(ATTR_ALTITUDE_M),
+            Some(&AttrValue::Float(801.2))
+        );
+
+        // Um segundo Undo remove o marcador criado (provando que apply_marker_elevation não poluiu undo)
+        assert!(app.history.undo(&mut app.workspace));
+        assert!(app.workspace.layers.is_empty());
     }
 }
