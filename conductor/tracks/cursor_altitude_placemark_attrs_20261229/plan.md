@@ -30,9 +30,9 @@
 
 ## Fase 3: Versionamento (`0.11.0-rc.1`), Portões de Qualidade e Orçamento de Release
 
-- [~] Task: Incrementar versão MINOR (`0.11.0-rc.1`) e validar todos os portões de qualidade e orçamento de release
-  - [ ] Atualizar `[workspace.package] version` para `0.11.0-rc.1` em `Cargo.toml` e no fallback de `.github/workflows/release.yml`, sincronizar `wix/main.wxs` para `0.11.0`, registrar as novidades em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
-  - [ ] Executar a suíte completa de portões: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
-  - [ ] Confirmar aderência integral a todos os critérios de aceite da `spec.md`.
+- [x] Task: Incrementar versão MINOR (`0.11.0-rc.1`) e validar todos os portões de qualidade e orçamento de release (b8b3140)
+  - [x] Atualizar `[workspace.package] version` para `0.11.0-rc.1` em `Cargo.toml` e no fallback de `.github/workflows/release.yml`, sincronizar `wix/main.wxs` para `0.11.0`, registrar as novidades em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
+  - [x] Executar a suíte completa de portões: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
+  - [x] Confirmar aderência integral a todos os critérios de aceite da `spec.md`.
 
 - [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
