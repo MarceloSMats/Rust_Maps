@@ -14,7 +14,7 @@
 
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
-## Fase 2: Atributos Automáticos de Coordenadas e Altitude em Novos Marcadores e Edição de Vértices (`rm_core`, `rm_app`)
+## Fase 2: Atributos Automáticos de Coordenadas e Altitude em Novos Marcadores e Edição de Vértices (`rm_core`, `rm_app`) [checkpoint: 7089059]
 
 - [x] Task: Implementar helpers de atributos de marcador, suporte a `CommandHistory::mark_dirty` e precisão de floats na Tabela de Atributos (`rm_core`, `rm_app`) (53b6103)
   - [x] Escrever testes unitários (Red) em `crates/rm_core/src/command.rs` validando `CommandHistory::mark_dirty()`, em `crates/rm_app/src/draw_tools.rs` validando preenchimento de `latitude` (`Float`), `longitude` (`Float`), `utm` (`Text`) e `altitude_m` (`Float` com 1 casa decimal ou `Null`), e em `crates/rm_app/src/attribute_table.rs` validando formatação de `AttrValue::Float` com até 6 casas decimais sem zeros à direita (`-23.55052`, `760.4`, `760`).
@@ -26,11 +26,11 @@
   - [x] Conectar a coleta de marcadores recém-criados/movidos em `ToolsState::handle_input` (`ActiveTool::Placemark` e `commit_drag_release`) e em `RustMapsApp::create_placemark_at`, consultando a altitude imediatamente quando já conhecida para a coordenada ou enfileirando no `ElevationService` e aplicando `ElevationEvent::MarkerReady` em `App::poll_elevation_events`.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test --workspace` e `cargo clippy --workspace --all-targets -- -D warnings`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 3: Versionamento (`0.11.0-rc.1`), Portões de Qualidade e Orçamento de Release
 
-- [ ] Task: Incrementar versão MINOR (`0.11.0-rc.1`) e validar todos os portões de qualidade e orçamento de release
+- [~] Task: Incrementar versão MINOR (`0.11.0-rc.1`) e validar todos os portões de qualidade e orçamento de release
   - [ ] Atualizar `[workspace.package] version` para `0.11.0-rc.1` em `Cargo.toml` e no fallback de `.github/workflows/release.yml`, sincronizar `wix/main.wxs` para `0.11.0`, registrar as novidades em `CHANGELOG.md` e executar `. .\activate.ps1; cargo update --workspace --offline`.
   - [ ] Executar a suíte completa de portões: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` e `.\scripts\verify-release-budget.ps1 -SkipBuild`.
   - [ ] Confirmar aderência integral a todos os critérios de aceite da `spec.md`.
