@@ -1,6 +1,6 @@
 # Plano de Implementação — Altitude do Cursor na Barra de Status e Atributos de Coordenadas/Altitude em Novos Marcadores
 
-## Fase 1: Serviço Assíncrono de Elevação Pontual e Indicador na Barra de Status (`rm_app`)
+## Fase 1: Serviço Assíncrono de Elevação Pontual e Indicador na Barra de Status (`rm_app`) [checkpoint: ec77be2]
 
 - [x] Task: Criar o serviço assíncrono de elevação pontual `ElevationService` (`crates/rm_app/src/elevation_service.rs`) (c3a5416)
   - [x] Escrever testes unitários (Red) em `crates/rm_app/src/elevation_service.rs` cobrindo: (a) prioridade estrita de `GeoTIFF` DEM local sobre `Terrarium`; (b) leitura offline a partir de cache `SQLite`/LRU retornando `Unavailable` quando não cacheado (sem requisições HTTP); (c) busca online em servidor HTTP local com `TerrariumProvider`, respeitando *debounce* e coalescência (*latest-wins*) nas consultas do cursor; (d) fila prioritária de consultas para marcadores (`LayerId`, `FeatureId`, `LonLat`) sem descarte por movimentos simultâneos do cursor; (e) formatação PT-BR compacta (`Alt: 760 m`, `Alt: -12 m`, `Alt: …`, `Alt: —`) e texto descritivo da fonte para tooltip.
@@ -12,11 +12,11 @@
   - [x] Centralizar todas as strings PT-BR em `crates/rm_app/src/strings.rs` (`STATUS_ALT_PREFIX`, `STATUS_ALT_LOADING`, `STATUS_ALT_UNAVAILABLE`, `STATUS_ALT_TOOLTIP_*`), conectar `ElevationService` no ciclo de `update()` de `RustMapsApp` (pollando eventos e consultando `cursor_lonlat.unwrap_or(camera.center)`) e renderizar o indicador de altitude ao lado das coordenadas em `draw_status_bar`.
   - [x] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_app` e `cargo clippy -p rm_app --all-targets -- -D warnings`.
 
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Fase 2: Atributos Automáticos de Coordenadas e Altitude em Novos Marcadores e Edição de Vértices (`rm_core`, `rm_app`)
 
-- [ ] Task: Implementar helpers de atributos de marcador, suporte a `CommandHistory::mark_dirty` e precisão de floats na Tabela de Atributos (`rm_core`, `rm_app`)
+- [~] Task: Implementar helpers de atributos de marcador, suporte a `CommandHistory::mark_dirty` e precisão de floats na Tabela de Atributos (`rm_core`, `rm_app`)
   - [ ] Escrever testes unitários (Red) em `crates/rm_core/src/command.rs` validando `CommandHistory::mark_dirty()`, em `crates/rm_app/src/draw_tools.rs` validando preenchimento de `latitude` (`Float`), `longitude` (`Float`), `utm` (`Text`) e `altitude_m` (`Float` com 1 casa decimal ou `Null`), e em `crates/rm_app/src/attribute_table.rs` validando formatação de `AttrValue::Float` com até 6 casas decimais sem zeros à direita (`-23.55052`, `760.4`, `760`).
   - [ ] Adicionar `pub fn mark_dirty(&mut self)` em `crates/rm_core/src/command.rs`; criar constantes e helpers (`ATTR_LATITUDE`, `ATTR_LONGITUDE`, `ATTR_UTM`, `ATTR_ALTITUDE_M`, `populate_placemark_attributes`, `round_altitude_m`) em `crates/rm_app/src/draw_tools.rs`; atualizar `format_attr_value` em `crates/rm_app/src/attribute_table.rs` para `{f:.6}` com remoção de zeros à direita.
   - [ ] Refatorar e confirmar `. .\activate.ps1; cargo test -p rm_core` e `cargo test -p rm_app attribute_table`.
