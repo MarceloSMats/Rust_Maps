@@ -5812,6 +5812,7 @@ mod tests {
             is_dem: true,
             style: RasterRenderStyle::DemHypsometric,
         });
+        app.viewport.camera.center = LonLat::new(-47.0, -23.0);
         app.viewport.cursor_lonlat = Some(LonLat::new(-47.0, -23.0));
 
         let raw = egui::RawInput {
